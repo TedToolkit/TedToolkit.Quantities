@@ -147,7 +147,14 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         var scalarLocals = new Dictionary<ILocalSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var block in context.OperationBlocks)
         {
-            WalkOperation(block, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics: true);
+            WalkOperation(
+                block,
+                context,
+                symbols,
+                scalarLocals,
+                insideReportedCalculation: false,
+                reportDiagnostics: true,
+                breakExits: null);
         }
     }
 
@@ -157,7 +164,8 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
         bool insideReportedCalculation,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? breakExits)
     {
         switch (operation)
         {
@@ -170,7 +178,8 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                         symbols,
                         scalarLocals,
                         insideReportedCalculation: false,
-                        reportDiagnostics);
+                        reportDiagnostics,
+                        breakExits);
                     var initSource = FindValueSource(declarator.Initializer.Value, scalarLocals, symbols);
                     if (initSource is not null)
                     {
@@ -185,7 +194,7 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                 return;
 
             case ISimpleAssignmentOperation assignment:
-                WalkOperation(assignment.Value, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics);
+                WalkOperation(assignment.Value, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics, breakExits);
                 if (assignment.Target is ILocalReferenceOperation assignedLocal)
                 {
                     var assignedSource = FindValueSource(assignment.Value, scalarLocals, symbols);
@@ -200,38 +209,81 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                 }
                 else
                 {
-                    WalkOperation(assignment.Target, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                    WalkOperation(
+                        assignment.Target,
+                        context,
+                        symbols,
+                        scalarLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        breakExits);
                 }
 
                 return;
 
             case IDeconstructionAssignmentOperation deconstruction:
-                WalkOperation(deconstruction.Value, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    deconstruction.Value,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
                 ApplyDeconstructionAssignment(
                     deconstruction.Target,
                     deconstruction.Value,
                     context,
                     symbols,
                     scalarLocals,
-                    reportDiagnostics);
+                    reportDiagnostics,
+                    breakExits);
                 return;
 
             case IIsPatternOperation isPattern:
-                WalkOperation(isPattern.Value, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    isPattern.Value,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
                 ApplyPatternBinding(isPattern.Pattern, isPattern.Value, scalarLocals, symbols);
-                WalkOperation(isPattern.Pattern, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    isPattern.Pattern,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
                 return;
 
             case IConditionalOperation conditional:
-                WalkOperation(conditional.Condition, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    conditional.Condition,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
                 var branchInsideReported = conditional.Type is not null && insideReportedCalculation;
                 var trueLocals = CloneLocals(scalarLocals);
-                WalkOperation(conditional.WhenTrue, context, symbols, trueLocals, branchInsideReported, reportDiagnostics);
+                WalkOperation(conditional.WhenTrue, context, symbols, trueLocals, branchInsideReported, reportDiagnostics, breakExits);
 
                 var falseLocals = CloneLocals(scalarLocals);
                 if (conditional.WhenFalse is not null)
                 {
-                    WalkOperation(conditional.WhenFalse, context, symbols, falseLocals, branchInsideReported, reportDiagnostics);
+                    WalkOperation(
+                        conditional.WhenFalse,
+                        context,
+                        symbols,
+                        falseLocals,
+                        branchInsideReported,
+                        reportDiagnostics,
+                        breakExits);
                 }
 
                 if (conditional.Type is null)
@@ -258,8 +310,12 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
 
                 return;
 
+            case IBranchOperation { BranchKind: BranchKind.Break, }:
+                breakExits?.Record(scalarLocals);
+                return;
+
             case ISwitchOperation switchOperation:
-                WalkSwitchOperation(switchOperation, context, symbols, scalarLocals, reportDiagnostics);
+                WalkSwitchOperation(switchOperation, context, symbols, scalarLocals, reportDiagnostics, breakExits);
                 return;
 
             case ISwitchExpressionOperation switchExpression:
@@ -269,15 +325,16 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                     symbols,
                     scalarLocals,
                     insideReportedCalculation,
-                    reportDiagnostics);
+                    reportDiagnostics,
+                    breakExits);
                 return;
 
             case ITryOperation tryOperation:
-                WalkTryOperation(tryOperation, context, symbols, scalarLocals, reportDiagnostics);
+                WalkTryOperation(tryOperation, context, symbols, scalarLocals, reportDiagnostics, breakExits);
                 return;
 
             case ILoopOperation loopOperation:
-                WalkLoopOperation(loopOperation, context, symbols, scalarLocals, reportDiagnostics);
+                WalkLoopOperation(loopOperation, context, symbols, scalarLocals, reportDiagnostics, breakExits);
                 return;
 
             case IAnonymousFunctionOperation or ILocalFunctionOperation:
@@ -289,13 +346,27 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                 var capturedLocals = CloneLocals(scalarLocals);
                 foreach (var child in operation.ChildOperations)
                 {
-                    WalkOperation(child, context, symbols, capturedLocals, insideReportedCalculation: false, reportDiagnostics: true);
+                    WalkOperation(
+                        child,
+                        context,
+                        symbols,
+                        capturedLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics: true,
+                        breakExits: null);
                 }
 
                 return;
 
             case IArgumentOperation argument when argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out:
-                WalkOperation(argument.Value, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    argument.Value,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
                 if (UnwrapLocalReference(argument.Value) is { } refLocal)
                 {
                     scalarLocals.Remove(refLocal.Local);
@@ -312,19 +383,26 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                 if (source is not null)
                 {
                     context.ReportDiagnostic(Diagnostic.Create(Rule, operation.Syntax.GetLocation(), source.Name, calculationName));
-                    WalkCalculationChildren(operation, context, symbols, scalarLocals, insideReportedCalculation: true, reportDiagnostics);
+                    WalkCalculationChildren(
+                        operation,
+                        context,
+                        symbols,
+                        scalarLocals,
+                        insideReportedCalculation: true,
+                        reportDiagnostics,
+                        breakExits);
                     return;
                 }
             }
 
-            WalkCalculationChildren(operation, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics);
+            WalkCalculationChildren(operation, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics, breakExits);
             return;
         }
 
         var nextInsideReported = insideReportedCalculation && IsTransparentValueNode(operation, symbols);
         foreach (var child in operation.ChildOperations)
         {
-            WalkOperation(child, context, symbols, scalarLocals, nextInsideReported, reportDiagnostics);
+            WalkOperation(child, context, symbols, scalarLocals, nextInsideReported, reportDiagnostics, breakExits);
         }
     }
 
@@ -333,9 +411,17 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? outerBreakExits)
     {
-        WalkOperation(switchOperation.Value, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+        WalkOperation(
+            switchOperation.Value,
+            context,
+            symbols,
+            scalarLocals,
+            insideReportedCalculation: false,
+            reportDiagnostics,
+            outerBreakExits);
 
         var initialLocals = CloneLocals(scalarLocals);
         var caseEntryLocals = CloneLocals(initialLocals);
@@ -345,6 +431,7 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         }
 
         var mergedLocals = new Dictionary<ILocalSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+        var switchBreaks = new BreakExitCollector();
         var hasReachableExit = false;
         var hasDefaultClause = false;
 
@@ -363,30 +450,37 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                     ApplyPatternBinding(patternClause.Pattern, switchOperation.Value, caseLocals, symbols);
                 }
 
-                WalkOperation(clause, context, symbols, caseLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(clause, context, symbols, caseLocals, insideReportedCalculation: false, reportDiagnostics, breakExits: null);
             }
 
             var caseExits = false;
-            var hasBreakToSwitch = false;
             foreach (var bodyOperation in switchCase.Body)
             {
-                WalkOperation(bodyOperation, context, symbols, caseLocals, insideReportedCalculation: false, reportDiagnostics);
-                if (ContainsBreakForCurrentTarget(bodyOperation))
-                {
-                    hasBreakToSwitch = true;
-                }
-
-                if (AlwaysExits(bodyOperation, treatBreakAsExit: false))
+                WalkOperation(
+                    bodyOperation,
+                    context,
+                    symbols,
+                    caseLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    switchBreaks);
+                if (AlwaysExits(bodyOperation, treatBreakAsExit: true))
                 {
                     caseExits = true;
                 }
             }
 
-            if (!caseExits || hasBreakToSwitch)
+            if (!caseExits)
             {
                 MergeInto(mergedLocals, caseLocals);
                 hasReachableExit = true;
             }
+        }
+
+        if (switchBreaks.HasBreak)
+        {
+            MergeInto(mergedLocals, switchBreaks.Locals);
+            hasReachableExit = true;
         }
 
         if (!hasDefaultClause)
@@ -409,9 +503,17 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
         bool insideReportedCalculation,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? breakExits)
     {
-        WalkOperation(switchExpression.Value, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+        WalkOperation(
+            switchExpression.Value,
+            context,
+            symbols,
+            scalarLocals,
+            insideReportedCalculation: false,
+            reportDiagnostics,
+            breakExits);
 
         if (switchExpression.Arms.Length == 0)
         {
@@ -424,13 +526,13 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         {
             var armLocals = CloneLocals(initialLocals);
             ApplyPatternBinding(arm.Pattern, switchExpression.Value, armLocals, symbols);
-            WalkOperation(arm.Pattern, context, symbols, armLocals, insideReportedCalculation: false, reportDiagnostics);
+            WalkOperation(arm.Pattern, context, symbols, armLocals, insideReportedCalculation: false, reportDiagnostics, breakExits);
             if (arm.Guard is not null)
             {
-                WalkOperation(arm.Guard, context, symbols, armLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(arm.Guard, context, symbols, armLocals, insideReportedCalculation: false, reportDiagnostics, breakExits);
             }
 
-            WalkOperation(arm.Value, context, symbols, armLocals, insideReportedCalculation, reportDiagnostics);
+            WalkOperation(arm.Value, context, symbols, armLocals, insideReportedCalculation, reportDiagnostics, breakExits);
             MergeInto(mergedLocals, armLocals);
         }
 
@@ -442,11 +544,12 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? breakExits)
     {
         var beforeTry = CloneLocals(scalarLocals);
         var tryLocals = CloneLocals(beforeTry);
-        WalkOperation(tryOperation.Body, context, symbols, tryLocals, insideReportedCalculation: false, reportDiagnostics);
+        WalkOperation(tryOperation.Body, context, symbols, tryLocals, insideReportedCalculation: false, reportDiagnostics, breakExits);
 
         var catchEntryLocals = CloneLocals(beforeTry);
         MergeInto(catchEntryLocals, tryLocals);
@@ -466,10 +569,24 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
             var catchLocals = CloneLocals(catchEntryLocals);
             if (catchClause.Filter is not null)
             {
-                WalkOperation(catchClause.Filter, context, symbols, catchLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    catchClause.Filter,
+                    context,
+                    symbols,
+                    catchLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
             }
 
-            WalkOperation(catchClause.Handler, context, symbols, catchLocals, insideReportedCalculation: false, reportDiagnostics);
+            WalkOperation(
+                catchClause.Handler,
+                context,
+                symbols,
+                catchLocals,
+                insideReportedCalculation: false,
+                reportDiagnostics,
+                breakExits);
             if (!AlwaysExits(catchClause.Handler))
             {
                 MergeInto(mergedLocals, catchLocals);
@@ -491,7 +608,14 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        WalkOperation(tryOperation.Finally, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+        WalkOperation(
+            tryOperation.Finally,
+            context,
+            symbols,
+            scalarLocals,
+            insideReportedCalculation: false,
+            reportDiagnostics,
+            breakExits);
     }
 
     private static void WalkLoopOperation(
@@ -499,30 +623,214 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? outerBreakExits)
     {
+        switch (loopOperation)
+        {
+            case IForLoopOperation forLoop:
+                foreach (var before in forLoop.Before)
+                {
+                    WalkOperation(
+                        before,
+                        context,
+                        symbols,
+                        scalarLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        outerBreakExits);
+                }
+
+                break;
+
+            case IForEachLoopOperation forEachLoop:
+                WalkOperation(
+                    forEachLoop.Collection,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    outerBreakExits);
+                break;
+        }
+
         var beforeLoop = CloneLocals(scalarLocals);
         var loopLocals = CloneLocals(beforeLoop);
+        var loopBreaks = new BreakExitCollector();
+
         for (var pass = 0; pass < 16; pass++)
         {
             var iterationLocals = CloneLocals(loopLocals);
-            foreach (var child in loopOperation.ChildOperations)
+            var iterationBreaks = new BreakExitCollector();
+            WalkLoopIteration(loopOperation, context, symbols, iterationLocals, reportDiagnostics: false, iterationBreaks);
+
+            var changed = MergeIntoWithChangeTracking(loopLocals, iterationLocals);
+            if (iterationBreaks.HasBreak)
             {
-                WalkOperation(child, context, symbols, iterationLocals, insideReportedCalculation: false, reportDiagnostics: false);
+                loopBreaks.Record(iterationBreaks.Locals);
             }
 
-            if (!MergeIntoWithChangeTracking(loopLocals, iterationLocals))
+            if (!changed)
             {
                 break;
             }
         }
 
-        foreach (var child in loopOperation.ChildOperations)
+        if (reportDiagnostics)
         {
-            WalkOperation(child, context, symbols, loopLocals, insideReportedCalculation: false, reportDiagnostics);
+            WalkLoopIteration(loopOperation, context, symbols, loopLocals, reportDiagnostics: true, loopBreaks);
         }
 
         MergeBranchLocals(scalarLocals, beforeLoop, loopLocals);
+        if (!loopBreaks.HasBreak)
+        {
+            return;
+        }
+
+        MergeInto(scalarLocals, loopBreaks.Locals);
+    }
+
+    private static void WalkLoopIteration(
+        ILoopOperation loopOperation,
+        OperationBlockAnalysisContext context,
+        WellKnownSymbols symbols,
+        Dictionary<ILocalSymbol, ITypeSymbol> loopLocals,
+        bool reportDiagnostics,
+        BreakExitCollector loopBreaks)
+    {
+        switch (loopOperation)
+        {
+            case IForLoopOperation forLoop:
+                if (forLoop.Condition is not null)
+                {
+                    WalkOperation(
+                        forLoop.Condition,
+                        context,
+                        symbols,
+                        loopLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        loopBreaks);
+                }
+
+                WalkOperation(
+                    forLoop.Body,
+                    context,
+                    symbols,
+                    loopLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    loopBreaks);
+                foreach (var atBottom in forLoop.AtLoopBottom)
+                {
+                    WalkOperation(
+                        atBottom,
+                        context,
+                        symbols,
+                        loopLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        loopBreaks);
+                }
+
+                return;
+
+            case IForEachLoopOperation forEachLoop:
+                WalkOperation(
+                    forEachLoop.LoopControlVariable,
+                    context,
+                    symbols,
+                    loopLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    loopBreaks);
+                foreach (var nextVariable in forEachLoop.NextVariables)
+                {
+                    WalkOperation(
+                        nextVariable,
+                        context,
+                        symbols,
+                        loopLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        loopBreaks);
+                }
+
+                WalkOperation(
+                    forEachLoop.Body,
+                    context,
+                    symbols,
+                    loopLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    loopBreaks);
+                return;
+
+            case IWhileLoopOperation whileLoop:
+                if (whileLoop.ConditionIsTop)
+                {
+                    if (whileLoop.Condition is not null)
+                    {
+                        WalkOperation(
+                            whileLoop.Condition,
+                            context,
+                            symbols,
+                            loopLocals,
+                            insideReportedCalculation: false,
+                            reportDiagnostics,
+                            loopBreaks);
+                    }
+
+                    WalkOperation(
+                        whileLoop.Body,
+                        context,
+                        symbols,
+                        loopLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        loopBreaks);
+                }
+                else
+                {
+                    WalkOperation(
+                        whileLoop.Body,
+                        context,
+                        symbols,
+                        loopLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        loopBreaks);
+                    if (whileLoop.Condition is not null)
+                    {
+                        WalkOperation(
+                            whileLoop.Condition,
+                            context,
+                            symbols,
+                            loopLocals,
+                            insideReportedCalculation: false,
+                            reportDiagnostics,
+                            loopBreaks);
+                    }
+                }
+
+                return;
+
+            default:
+                foreach (var child in loopOperation.ChildOperations)
+                {
+                    WalkOperation(
+                        child,
+                        context,
+                        symbols,
+                        loopLocals,
+                        insideReportedCalculation: false,
+                        reportDiagnostics,
+                        loopBreaks);
+                }
+
+                return;
+        }
     }
 
     private static void PropagateTaintedLocals(
@@ -613,7 +921,8 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? breakExits)
     {
         if (target is IDeclarationExpressionOperation declaration)
         {
@@ -631,7 +940,8 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
                     context,
                     symbols,
                     scalarLocals,
-                    reportDiagnostics);
+                    reportDiagnostics,
+                    breakExits);
             }
 
             return;
@@ -652,7 +962,7 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        WalkOperation(target, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+        WalkOperation(target, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics, breakExits);
     }
 
     private static bool PropagateDeconstructionLocals(
@@ -859,12 +1169,20 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         {
             IDiscardPatternOperation => true,
             IDeclarationPatternOperation declaration =>
-                declaration.MatchedType is null
-                || SymbolEqualityComparer.Default.Equals(declaration.MatchedType, switchValueType),
+                declaration.MatchesNull
+                || (IsNonNullableValueType(switchValueType)
+                    && SymbolEqualityComparer.Default.Equals(declaration.MatchedType, switchValueType)),
             ITypePatternOperation typePattern =>
-                SymbolEqualityComparer.Default.Equals(typePattern.MatchedType, switchValueType),
+                IsNonNullableValueType(switchValueType)
+                && SymbolEqualityComparer.Default.Equals(typePattern.MatchedType, switchValueType),
             _ => false,
         };
+    }
+
+    private static bool IsNonNullableValueType(ITypeSymbol? type)
+    {
+        return type?.IsValueType == true
+            && type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
     }
 
     private static bool ContainsGoto(IOperation operation)
@@ -890,47 +1208,32 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool ContainsBreakForCurrentTarget(IOperation operation)
-    {
-        if (operation is IAnonymousFunctionOperation or ILocalFunctionOperation or ILoopOperation or ISwitchOperation)
-        {
-            return false;
-        }
-
-        if (operation is IBranchOperation { BranchKind: BranchKind.Break, })
-        {
-            return true;
-        }
-
-        foreach (var child in operation.ChildOperations)
-        {
-            if (ContainsBreakForCurrentTarget(child))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static void WalkCalculationChildren(
         IOperation operation,
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
         bool insideReportedCalculation,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        BreakExitCollector? breakExits)
     {
         if (operation is IInvocationOperation invocation)
         {
             if (invocation.Instance is not null)
             {
-                WalkOperation(invocation.Instance, context, symbols, scalarLocals, insideReportedCalculation: false, reportDiagnostics);
+                WalkOperation(
+                    invocation.Instance,
+                    context,
+                    symbols,
+                    scalarLocals,
+                    insideReportedCalculation: false,
+                    reportDiagnostics,
+                    breakExits);
             }
 
             foreach (var argument in invocation.Arguments)
             {
-                WalkOperation(argument, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics);
+                WalkOperation(argument, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics, breakExits);
             }
 
             return;
@@ -938,7 +1241,7 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
 
         foreach (var child in operation.ChildOperations)
         {
-            WalkOperation(child, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics);
+            WalkOperation(child, context, symbols, scalarLocals, insideReportedCalculation, reportDiagnostics, breakExits);
         }
     }
 
@@ -1204,10 +1507,7 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
             ISimpleAssignmentOperation assignment =>
                 FindOperandSource(assignment.Value, scalarLocals, symbols),
             IConditionalOperation conditional =>
-                FindOperandSource(conditional.WhenTrue, scalarLocals, symbols)
-                ?? (conditional.WhenFalse is not null
-                    ? FindOperandSource(conditional.WhenFalse, scalarLocals, symbols)
-                    : null),
+                FindConditionalOperandSource(conditional, scalarLocals, symbols),
             ISwitchExpressionOperation switchExpression =>
                 FindSwitchExpressionOperandSource(switchExpression, scalarLocals, symbols),
             ICoalesceOperation coalesce =>
@@ -1219,6 +1519,19 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         };
     }
 
+    private static ITypeSymbol? FindConditionalOperandSource(
+        IConditionalOperation conditional,
+        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        WellKnownSymbols symbols)
+    {
+        var trueLocals = CloneLocals(scalarLocals);
+        ApplyConditionPatternBindings(conditional.Condition, trueLocals, symbols);
+        return FindOperandSource(conditional.WhenTrue, trueLocals, symbols)
+            ?? (conditional.WhenFalse is not null
+                ? FindOperandSource(conditional.WhenFalse, scalarLocals, symbols)
+                : null);
+    }
+
     private static ITypeSymbol? FindSwitchExpressionOperandSource(
         ISwitchExpressionOperation switchExpression,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
@@ -1226,7 +1539,9 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
     {
         foreach (var arm in switchExpression.Arms)
         {
-            var source = FindOperandSource(arm.Value, scalarLocals, symbols);
+            var armLocals = CloneLocals(scalarLocals);
+            ApplyPatternBinding(arm.Pattern, switchExpression.Value, armLocals, symbols);
+            var source = FindOperandSource(arm.Value, armLocals, symbols);
             if (source is not null)
             {
                 return source;
@@ -1251,10 +1566,7 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
             ISimpleAssignmentOperation assignment =>
                 FindValueSource(assignment.Value, scalarLocals, symbols),
             IConditionalOperation conditional =>
-                FindValueSource(conditional.WhenTrue, scalarLocals, symbols)
-                ?? (conditional.WhenFalse is not null
-                    ? FindValueSource(conditional.WhenFalse, scalarLocals, symbols)
-                    : null),
+                FindConditionalValueSource(conditional, scalarLocals, symbols),
             ISwitchExpressionOperation switchExpression =>
                 FindSwitchExpressionValueSource(switchExpression, scalarLocals, symbols),
             ICoalesceOperation coalesce =>
@@ -1266,6 +1578,19 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         };
     }
 
+    private static ITypeSymbol? FindConditionalValueSource(
+        IConditionalOperation conditional,
+        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        WellKnownSymbols symbols)
+    {
+        var trueLocals = CloneLocals(scalarLocals);
+        ApplyConditionPatternBindings(conditional.Condition, trueLocals, symbols);
+        return FindValueSource(conditional.WhenTrue, trueLocals, symbols)
+            ?? (conditional.WhenFalse is not null
+                ? FindValueSource(conditional.WhenFalse, scalarLocals, symbols)
+                : null);
+    }
+
     private static ITypeSymbol? FindSwitchExpressionValueSource(
         ISwitchExpressionOperation switchExpression,
         Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
@@ -1273,7 +1598,9 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
     {
         foreach (var arm in switchExpression.Arms)
         {
-            var source = FindValueSource(arm.Value, scalarLocals, symbols);
+            var armLocals = CloneLocals(scalarLocals);
+            ApplyPatternBinding(arm.Pattern, switchExpression.Value, armLocals, symbols);
+            var source = FindValueSource(arm.Value, armLocals, symbols);
             if (source is not null)
             {
                 return source;
@@ -1281,6 +1608,28 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         }
 
         return null;
+    }
+
+    private static void ApplyConditionPatternBindings(
+        IOperation condition,
+        Dictionary<ILocalSymbol, ITypeSymbol> locals,
+        WellKnownSymbols symbols)
+    {
+        switch (condition)
+        {
+            case IIsPatternOperation isPattern:
+                ApplyPatternBinding(isPattern.Pattern, isPattern.Value, locals, symbols);
+                break;
+
+            case IParenthesizedOperation parenthesized:
+                ApplyConditionPatternBindings(parenthesized.Operand, locals, symbols);
+                break;
+
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd, } binary:
+                ApplyConditionPatternBindings(binary.LeftOperand, locals, symbols);
+                ApplyConditionPatternBindings(binary.RightOperand, locals, symbols);
+                break;
+        }
     }
 
     private static ITypeSymbol? FindDirectSource(IOperation operation, WellKnownSymbols symbols)
@@ -1502,6 +1851,19 @@ public sealed class QuantityScalarCalculationAnalyzer : DiagnosticAnalyzer
         }
 
         return false;
+    }
+
+    private sealed class BreakExitCollector
+    {
+        public Dictionary<ILocalSymbol, ITypeSymbol> Locals { get; } = new(SymbolEqualityComparer.Default);
+
+        public bool HasBreak { get; private set; }
+
+        public void Record(Dictionary<ILocalSymbol, ITypeSymbol> locals)
+        {
+            HasBreak = true;
+            MergeInto(Locals, locals);
+        }
     }
 
     private sealed class WellKnownSymbols(

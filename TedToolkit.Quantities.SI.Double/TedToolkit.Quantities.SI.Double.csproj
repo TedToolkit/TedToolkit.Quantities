@@ -9,7 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../TedToolkit.Quantities/TedToolkit.Quantities.csproj"/>
     <ProjectReference Include="../TedToolkit.Quantities.Diagnostics/TedToolkit.Quantities.Diagnostics.csproj"
-                      PrivateAssets="none"/>
+                      PrivateAssets="none" Private="false"/>
     <ProjectReference Include="../TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all"/>
     <Analyzer Include="../TedToolkit.Quantities.Analyzer/bin/$(Configuration)/netstandard2.0/TedToolkit.Quantities.Data.dll"/>
