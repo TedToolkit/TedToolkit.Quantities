@@ -64,7 +64,7 @@ dotnet add package TedToolkit.Quantities
 |---|---|
 | [`TedToolkit.Quantities`](TedToolkit.Quantities) | Public library and NuGet package |
 | [`TedToolkit.Quantities.Analyzer`](TedToolkit.Quantities.Analyzer) | Roslyn incremental source generator (bundled in `TedToolkit.Quantities`) |
-| [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics) | Lightweight Roslyn diagnostic analyzer (bundled in `TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double`) |
+| [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics) | Lightweight Roslyn diagnostic analyzer NuGet package (referenced by `TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double`) |
 | [`TedToolkit.Quantities.Data`](TedToolkit.Quantities.Data) | Data models for quantities, units, dimensions, and conversions |
 | [`TedToolkit.Quantities.Generator`](TedToolkit.Quantities.Generator) | Console tool that extracts QUDT ontology data into JSON for the analyzer |
 | [`TedToolkit.Quantities.Tests`](TedToolkit.Quantities.Tests) | Unit tests |
@@ -76,7 +76,7 @@ Unit data is sourced from the QUDT ontology and available for: **SI**, **CGS** (
 
 ## Diagnostics
 
-`TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double` ship with a lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`).
+`TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double` depend on the standalone lightweight Roslyn diagnostic analyzer package [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics).
 
 | Rule ID | Default Severity | Description |
 |---|---|---|

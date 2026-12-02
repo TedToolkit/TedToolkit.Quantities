@@ -1,11 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="CodeAnalysis.props" Sdk="TedToolkit.Build.Sdk"/>
+  <Import Project="NugetPackage.props" Sdk="TedToolkit.Build.Sdk"/>
 
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <IsPackable>false</IsPackable>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <Title>Quantities Diagnostics</Title>
+    <Description>Lightweight Roslyn diagnostic analyzer for TedToolkit.Quantities (TTQ0001).</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,5 +17,6 @@
     <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+    <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 </Project>

@@ -129,7 +129,7 @@ The library ships with unit data for multiple systems via `QuantitySystems`:
 
 ## Diagnostics
 
-`TedToolkit.Quantities` ships with a lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`).
+`TedToolkit.Quantities` depends on the standalone lightweight Roslyn diagnostic analyzer package `TedToolkit.Quantities.Diagnostics`.
 
 | Rule ID | Default Severity | Description |
 |---|---|---|

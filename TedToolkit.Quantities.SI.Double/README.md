@@ -46,7 +46,7 @@ reference with `TedToolkit.Quantities.SI.Double` and remove the assembly-level `
 
 ## Diagnostics
 
-`TedToolkit.Quantities.SI.Double` ships with the lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`).
+`TedToolkit.Quantities.SI.Double` depends on the standalone lightweight Roslyn diagnostic analyzer package `TedToolkit.Quantities.Diagnostics`.
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
