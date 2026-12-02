@@ -82,7 +82,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length? length) { double? mm = length?.Millimetre; return mm.GetValueOrDefault() + 1; }")]
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; if (flag && (raw = 5) > 0) { } return raw + 1; }")]
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; if (flag || (raw = 5) > 0) { } return raw + 1; }")]
-    public async Task Should_report_error_when_quantity_scalar_is_calculated(string member)
+    public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
 
@@ -90,7 +90,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
 
         await Assert.That(diagnostics.Count(
             d => d.Id == QuantityScalarCalculationAnalyzer.DiagnosticId
-                && d.Severity == DiagnosticSeverity.Error)).IsEqualTo(1);
+                && d.Severity == DiagnosticSeverity.Warning)).IsEqualTo(1);
     }
 
     [Test]

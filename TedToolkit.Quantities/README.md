@@ -133,14 +133,13 @@ The library ships with unit data for multiple systems via `QuantitySystems`:
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
-| `TTQ0001` | Error | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
 
-To adjust `TTQ0001` severity, add the following to `.editorconfig`:
+To escalate `TTQ0001` to a build error, add the following to `.editorconfig`:
 
 ```ini
 [*.cs]
-dotnet_diagnostic.TTQ0001.severity = warning
-# or: dotnet_diagnostic.TTQ0001.severity = none
+dotnet_diagnostic.TTQ0001.severity = error
 ```
 
 At intentional dimensional or display-rounding boundaries (for example, `Math.Round(length.Millimetre, 2)`), suppress `TTQ0001` locally with `#pragma warning disable TTQ0001`.

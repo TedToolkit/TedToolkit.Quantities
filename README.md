@@ -80,14 +80,13 @@ Unit data is sourced from the QUDT ontology and available for: **SI**, **CGS** (
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
-| `TTQ0001` | Error | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
 
-To adjust `TTQ0001` severity in your repository, configure it in `.editorconfig`:
+To enforce `TTQ0001` as a build error in your repository, configure it in `.editorconfig`:
 
 ```ini
 [*.cs]
-dotnet_diagnostic.TTQ0001.severity = warning
-# or: dotnet_diagnostic.TTQ0001.severity = none
+dotnet_diagnostic.TTQ0001.severity = error
 ```
 
 ## Building
