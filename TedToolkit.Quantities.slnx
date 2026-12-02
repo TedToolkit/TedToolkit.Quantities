@@ -11,7 +11,6 @@
   <Project Path="TedToolkit.Quantities.Diagnostics.Tests/TedToolkit.Quantities.Diagnostics.Tests.csproj" />
   <Project Path="TedToolkit.Quantities.SI.Double/TedToolkit.Quantities.SI.Double.csproj">
     <BuildDependency Project="TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj" />
-    <BuildDependency Project="TedToolkit.Quantities.Diagnostics/TedToolkit.Quantities.Diagnostics.csproj" />
   </Project>
   <Project Path="TedToolkit.Quantities.Generator/TedToolkit.Quantities.Generator.csproj" />
   <Project Path="TedToolkit.Quantities.Tests/TedToolkit.Quantities.Tests.csproj">
@@ -25,6 +24,5 @@
   </Project>
   <Project Path="TedToolkit.Quantities/TedToolkit.Quantities.csproj">
     <BuildDependency Project="TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj" />
-    <BuildDependency Project="TedToolkit.Quantities.Diagnostics/TedToolkit.Quantities.Diagnostics.csproj" />
   </Project>
 </Solution>
