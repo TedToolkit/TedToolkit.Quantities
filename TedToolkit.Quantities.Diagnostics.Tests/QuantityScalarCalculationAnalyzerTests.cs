@@ -117,6 +117,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) { double raw = 0; return Touch(raw = length.Metre) + raw; static double Touch(double _) => 0; }")]
     [Arguments("double M(Length length) { var raw = length.Metre; Inspect(ref raw); return raw + 1; static void Inspect(ref double value) { } }")]
     [Arguments("double M(Length? length) { double? mm = length?.Millimetre; return mm is { } raw ? raw + 1 : 0; }")]
+    [Arguments("double M(Length length) { double raw = 5; Func<double> f = () => raw + 1; raw = length.Metre; return Run(f); static double Run(Func<double> cb) => cb(); }")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -339,6 +340,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) { double raw = 0; try { raw = length.Metre; raw = 5; } finally { } return raw + 1; }")]
     [Arguments("double M(Length length) => (length.Metre, 2.0) is (_, var other) ? other + 1 : 0;")]
     [Arguments("double M(Length length) { var raw = length.Metre; return Touch(raw = 5) + raw; static double Touch(double _) => 0; }")]
+    [Arguments("double M(Length length) { double raw = 5; Func<double> f = () => raw + 1; var y = f(); raw = length.Metre; return y; }")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
