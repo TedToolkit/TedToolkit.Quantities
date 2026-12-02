@@ -57,7 +57,14 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) { double raw = 0; return (raw = length.Metre) + 1; }")]
     [Arguments("double M(Length length) { var (raw, _) = (length.Metre, 1.0); return raw + 1; }")]
     [Arguments("double M(Length length) => length.Metre is var raw ? raw + 1 : 0;")]
+    [Arguments("double M(Length length) => length.Metre is > 0 and var raw ? raw + 1 : 0;")]
+    [Arguments("double M(Length length) => length is { Metre: var raw } ? raw + 1 : 0;")]
+    [Arguments("double M(Length length) => length.Metre switch { var raw => raw + 1 };")]
+    [Arguments("double M(Length length) => length switch { { Metre: var raw } => raw + 1 };")]
+    [Arguments("double M(Length length) { switch (length.Metre) { case var raw: return raw + 1; } }")]
+    [Arguments("double M(Length length) { switch (length) { case { Metre: var raw }: return raw + 1; } }")]
     [Arguments("double M(Length length, int mode) { double raw = 0; switch (mode) { case 0: raw = length.Metre; goto case 1; case 1: return raw + 1; default: return 0; } }")]
+    [Arguments("double M(Length length, int mode, bool flag) { double raw = 0; switch (mode) { case 0: raw = length.Metre; if (flag) break; return 0; } return raw + 1; }")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -123,6 +130,8 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, int mode) { var raw = length.Metre; switch (mode) { case 0: raw = 5; break; case int _: raw = 6; break; } return raw + 1; }")]
     [Arguments("double M(Length length) { var (_, other) = (length.Metre, 2.0); return other + 1; }")]
     [Arguments("int M(Length length) { var raw = (int)length.Metre; _ = Math.DivRem(10, 3, out raw); return raw + 1; }")]
+    [Arguments("double M(Length length) { double raw = 0; double total = 0; for (var i = 0; i < 2; i++) { total += raw; raw = length.Metre; raw = 5; } return total; }")]
+    [Arguments("int M(Length length) => length is { Sign: var sign } ? -sign : 0;")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
