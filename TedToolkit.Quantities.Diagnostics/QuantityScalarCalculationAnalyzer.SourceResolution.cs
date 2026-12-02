@@ -85,8 +85,18 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         if (TryGetCalculationName(operation, symbols, out _))
         {
             var innerSource = FindCalculationOperandSource(operation, state, symbols, cancellationToken);
-            return innerSource is not null && HasQuantityAlternative(operation, innerSource.Value, symbols)
-                ? innerSource
+            if (innerSource is null)
+            {
+                return null;
+            }
+
+            if (HasQuantityAlternative(operation, innerSource.Value, symbols))
+            {
+                return innerSource;
+            }
+
+            return PreservesQuantityDimension(operation)
+                ? new QuantitySource(innerSource.Value.Type, isBaseValue: false)
                 : null;
         }
 
@@ -122,16 +132,19 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         IPatternOperation pattern,
         IOperation value,
         Dictionary<object, QuantitySource> state,
+        Dictionary<CaptureId, QuantitySource?[]> captureTupleSources,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
         var source = FindSource(value, state, symbols, cancellationToken);
-        ApplyPatternBindingFromSource(pattern, source, value.Type, state, symbols, cancellationToken);
+        var tupleSources = GetTupleElementSources(value, state, captureTupleSources, symbols, cancellationToken);
+        ApplyPatternBindingFromSource(pattern, source, tupleSources, value.Type, state, symbols, cancellationToken);
     }
 
     private static void ApplyPatternBindingFromSource(
         IPatternOperation pattern,
         QuantitySource? source,
+        QuantitySource?[]? tupleSources,
         ITypeSymbol? inputType,
         Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
@@ -145,14 +158,45 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 break;
 
             case IBinaryPatternOperation binaryPattern:
-                ApplyPatternBindingFromSource(binaryPattern.LeftPattern, source, inputType, state, symbols, cancellationToken);
-                ApplyPatternBindingFromSource(binaryPattern.RightPattern, source, inputType, state, symbols, cancellationToken);
+                ApplyPatternBindingFromSource(
+                    binaryPattern.LeftPattern,
+                    source,
+                    tupleSources,
+                    inputType,
+                    state,
+                    symbols,
+                    cancellationToken);
+                ApplyPatternBindingFromSource(
+                    binaryPattern.RightPattern,
+                    source,
+                    tupleSources,
+                    inputType,
+                    state,
+                    symbols,
+                    cancellationToken);
                 break;
 
             case IRecursivePatternOperation recursivePattern:
                 if (recursivePattern.DeclaredSymbol is ILocalSymbol recursiveLocal)
                 {
                     SetState(state, recursiveLocal, source);
+                }
+
+                if (tupleSources is not null && recursivePattern.DeconstructionSubpatterns.Length > 0)
+                {
+                    var count = Math.Min(tupleSources.Length, recursivePattern.DeconstructionSubpatterns.Length);
+                    for (var index = 0; index < count; index++)
+                    {
+                        var subpattern = recursivePattern.DeconstructionSubpatterns[index];
+                        ApplyPatternBindingFromSource(
+                            subpattern,
+                            tupleSources[index],
+                            tupleSources: null,
+                            subpattern.InputType,
+                            state,
+                            symbols,
+                            cancellationToken);
+                    }
                 }
 
                 var matchedType = recursivePattern.MatchedType ?? inputType;
@@ -164,6 +208,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     ApplyPatternBindingFromSource(
                         subpattern.Pattern,
                         memberSource,
+                        tupleSources: null,
                         subpattern.Member.Type,
                         state,
                         symbols,
@@ -172,6 +217,37 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
                 break;
         }
+    }
+
+    private static QuantitySource?[]? GetTupleElementSources(
+        IOperation value,
+        Dictionary<object, QuantitySource> state,
+        Dictionary<CaptureId, QuantitySource?[]> captureTupleSources,
+        WellKnownSymbols symbols,
+        CancellationToken cancellationToken)
+    {
+        if (UnwrapTuple(value) is { } tuple)
+        {
+            var sources = new QuantitySource?[tuple.Elements.Length];
+            for (var index = 0; index < tuple.Elements.Length; index++)
+            {
+                sources[index] = FindSource(tuple.Elements[index], state, symbols, cancellationToken);
+            }
+
+            return sources;
+        }
+
+        while (value is IConversionOperation or IParenthesizedOperation)
+        {
+            value = value is IConversionOperation conversion
+                ? conversion.Operand
+                : ((IParenthesizedOperation)value).Operand;
+        }
+
+        return value is IFlowCaptureReferenceOperation capture
+            && captureTupleSources.TryGetValue(capture.Id, out var capturedSources)
+            ? capturedSources
+            : null;
     }
 
     private static ITupleOperation? UnwrapTuple(IOperation operation)
@@ -185,46 +261,73 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         };
     }
 
-    private static bool TryGetTrackedKey(
-        IOperation operation,
-        Dictionary<CaptureId, ISymbol> captureTargets,
-        out object key,
-        out ISymbol? underlyingSymbol)
+    private static void AddCaptureTargets(
+        CaptureId captureId,
+        IOperation value,
+        Dictionary<CaptureId, HashSet<ISymbol>> captureTargets)
     {
-        switch (operation)
+        while (value is IConversionOperation conversion)
+        {
+            value = conversion.Operand;
+        }
+
+        switch (value)
         {
             case ILocalReferenceOperation local:
-                key = local.Local;
-                underlyingSymbol = local.Local;
-                return true;
+                GetOrCreateCaptureTargets(captureId, captureTargets).Add(local.Local);
+                break;
 
             case IParameterReferenceOperation parameter:
-                key = parameter.Parameter;
-                underlyingSymbol = parameter.Parameter;
-                return true;
+                GetOrCreateCaptureTargets(captureId, captureTargets).Add(parameter.Parameter);
+                break;
 
-            case IFlowCaptureReferenceOperation capture:
-                key = capture.Id;
-                captureTargets.TryGetValue(capture.Id, out underlyingSymbol);
-                return true;
-
-            default:
-                key = null!;
-                underlyingSymbol = null;
-                return false;
+            case IFlowCaptureReferenceOperation other when captureTargets.TryGetValue(other.Id, out var existing):
+                GetOrCreateCaptureTargets(captureId, captureTargets).UnionWith(existing);
+                break;
         }
     }
 
-    private static ISymbol? UnwrapTrackedSymbol(IOperation operation, Dictionary<CaptureId, ISymbol> captureTargets)
+    private static HashSet<ISymbol> GetOrCreateCaptureTargets(
+        CaptureId captureId,
+        Dictionary<CaptureId, HashSet<ISymbol>> captureTargets)
     {
+        if (!captureTargets.TryGetValue(captureId, out var targets))
+        {
+            targets = new(SymbolEqualityComparer.Default);
+            captureTargets[captureId] = targets;
+        }
+
+        return targets;
+    }
+
+    private static ISymbol? TryGetSingleTrackedSymbol(
+        IOperation operation,
+        Dictionary<CaptureId, HashSet<ISymbol>> captureTargets)
+    {
+        while (operation is IConversionOperation conversion)
+        {
+            operation = conversion.Operand;
+        }
+
         return operation switch
         {
             ILocalReferenceOperation local => local.Local,
             IParameterReferenceOperation parameter => parameter.Parameter,
-            IFlowCaptureReferenceOperation capture when captureTargets.TryGetValue(capture.Id, out var target) => target,
-            IConversionOperation conversion => UnwrapTrackedSymbol(conversion.Operand, captureTargets),
+            IFlowCaptureReferenceOperation capture
+                when captureTargets.TryGetValue(capture.Id, out var targets) && targets.Count == 1 =>
+                GetSingleSymbol(targets),
             _ => null,
         };
+    }
+
+    private static ISymbol GetSingleSymbol(HashSet<ISymbol> targets)
+    {
+        foreach (var target in targets)
+        {
+            return target;
+        }
+
+        throw new InvalidOperationException("Capture target set must contain an element.");
     }
 
     private static QuantitySource? FindDirectSource(IOperation operation, WellKnownSymbols symbols)

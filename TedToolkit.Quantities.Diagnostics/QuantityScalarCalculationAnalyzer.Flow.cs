@@ -16,7 +16,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 {
     private static void AnalyzeBlock(OperationBlockAnalysisContext context, WellKnownSymbols symbols)
     {
-        var localFunctionStates = new Dictionary<IMethodSymbol, Dictionary<object, QuantitySource>>(SymbolEqualityComparer.Default);
+        var localFunctions = new LocalFunctionTracker();
         foreach (var block in context.OperationBlocks)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
@@ -27,7 +27,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             if (context.GetControlFlowGraph(block) is { } cfg)
             {
-                AnalyzeControlFlowGraph(cfg, context, symbols, initialState: null, localFunctionStates);
+                AnalyzeControlFlowGraph(cfg, context, symbols, initialState: null, localFunctions, reportDiagnostics: true);
             }
         }
     }
@@ -37,7 +37,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<object, QuantitySource>? initialState,
-        Dictionary<IMethodSymbol, Dictionary<object, QuantitySource>> localFunctionStates)
+        LocalFunctionTracker localFunctions,
+        bool reportDiagnostics)
     {
         context.CancellationToken.ThrowIfCancellationRequested();
 
@@ -47,53 +48,47 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
 
         var blocks = cfg.Blocks;
-        var tryToCatchOrdinals = BuildTryToCatchMap(cfg.Root);
-        var captureTargets = new Dictionary<CaptureId, ISymbol>();
+        var tryToCatchOrdinals = new Dictionary<int, List<int>>();
+        var tryToFinallyOrdinals = new Dictionary<int, List<int>>();
+        CollectExceptionHandlerRegions(cfg.Root, tryToCatchOrdinals, tryToFinallyOrdinals);
+
+        var captureTargets = new Dictionary<CaptureId, HashSet<ISymbol>>();
+        var captureTupleSources = new Dictionary<CaptureId, QuantitySource?[]>();
         var flow = new FlowWorklist(blocks.Length, initialState);
+        var finallyExceptionSeeds = tryToFinallyOrdinals.Count > 0
+            ? new Dictionary<int, Dictionary<object, QuantitySource>>()
+            : null;
 
-        while (flow.TryDequeue(out var ordinal))
+        DrainFlowWorklist(
+            blocks,
+            context,
+            symbols,
+            captureTargets,
+            captureTupleSources,
+            tryToCatchOrdinals,
+            tryToFinallyOrdinals,
+            finallyExceptionSeeds,
+            in flow,
+            propagateFinallyExits: true);
+
+        if (finallyExceptionSeeds is { Count: > 0, })
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
-
-            var block = blocks[ordinal];
-            var entryState = flow.EntryStates[ordinal];
-            if (!block.IsReachable || entryState is null)
+            foreach (var pair in finallyExceptionSeeds)
             {
-                continue;
+                flow.MergeIntoTarget(pair.Key, pair.Value);
             }
 
-            var state = CloneState(entryState);
-            var walk = new WalkContext(context, symbols, state, captureTargets, reportDiagnostics: false, null, null);
-            tryToCatchOrdinals.TryGetValue(ordinal, out var catchOrdinals);
-            flow.PropagateToTargets(catchOrdinals, state);
-
-            foreach (var operation in block.Operations)
-            {
-                WalkOperation(operation, in walk, enclosingReportedSeverity: null);
-                flow.PropagateToTargets(catchOrdinals, state);
-            }
-
-            if (block.BranchValue is not null)
-            {
-                WalkOperation(block.BranchValue, in walk, enclosingReportedSeverity: null);
-                flow.PropagateToTargets(catchOrdinals, state);
-            }
-
-            var alwaysTrueBranch = IsAlwaysMatchingPattern(block.BranchValue);
-            if (!alwaysTrueBranch || block.ConditionKind != ControlFlowConditionKind.WhenTrue)
-            {
-                flow.PropagateBranch(block.FallThroughSuccessor, state);
-            }
-
-            if (!alwaysTrueBranch || block.ConditionKind != ControlFlowConditionKind.WhenFalse)
-            {
-                flow.PropagateBranch(block.ConditionalSuccessor, state);
-            }
-
-            if (IsFinallyExitBlock(block, out var finallyRegion))
-            {
-                flow.RecordFinallyExit(finallyRegion, state);
-            }
+            DrainFlowWorklist(
+                blocks,
+                context,
+                symbols,
+                captureTargets,
+                captureTupleSources,
+                tryToCatchOrdinals,
+                tryToFinallyOrdinals: null,
+                finallyExceptionSeeds: null,
+                in flow,
+                propagateFinallyExits: false);
         }
 
         var deferredClosures = new List<DeferredClosure>();
@@ -109,14 +104,17 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
 
             var state = CloneState(entryState);
+            var blockTaint = CloneSymbolState(entryState);
             var walk = new WalkContext(
                 context,
                 symbols,
                 state,
                 captureTargets,
-                reportDiagnostics: true,
+                captureTupleSources,
+                reportDiagnostics,
+                blockTaint,
                 deferredClosures,
-                localFunctionStates);
+                localFunctions);
             var closuresBeforeBlock = deferredClosures.Count;
 
             foreach (var operation in block.Operations)
@@ -129,9 +127,9 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 WalkOperation(block.BranchValue, in walk, enclosingReportedSeverity: null);
             }
 
-            if (block.Kind == BasicBlockKind.Block && state.Count > 0)
+            if (block.Kind == BasicBlockKind.Block && blockTaint.Count > 0)
             {
-                blockTaints[block.Ordinal] = state;
+                blockTaints[block.Ordinal] = blockTaint;
             }
 
             for (var index = closuresBeforeBlock; index < deferredClosures.Count; index++)
@@ -143,7 +141,14 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         foreach (var closure in deferredClosures)
         {
             var closureState = CloneState(closure.Snapshot);
-            MergeReachableSymbolTaints(cfg, closure.BlockOrdinal, blockTaints, tryToCatchOrdinals, flow.FinallyExitTargets, closureState);
+            MergeReachableSymbolTaints(
+                cfg,
+                closure.BlockOrdinal,
+                blockTaints,
+                tryToCatchOrdinals,
+                tryToFinallyOrdinals,
+                flow.FinallyExitTargets,
+                closureState);
             if (closure.Lambda is not null)
             {
                 AnalyzeControlFlowGraph(
@@ -151,23 +156,141 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     context,
                     symbols,
                     closureState,
-                    localFunctionStates);
+                    localFunctions,
+                    reportDiagnostics);
             }
             else if (closure.LocalFunction is not null)
             {
-                RecordLocalFunctionState(closure.LocalFunction, closureState, localFunctionStates);
+                localFunctions.Record(closure.LocalFunction, closureState);
             }
+        }
+
+        if (reportDiagnostics && cfg.LocalFunctions.Length > 0)
+        {
+            bool changed;
+            do
+            {
+                localFunctions.Changed = false;
+                foreach (var localFunction in cfg.LocalFunctions)
+                {
+                    AnalyzeControlFlowGraph(
+                        cfg.GetLocalFunctionControlFlowGraph(localFunction),
+                        context,
+                        symbols,
+                        localFunctions.GetState(localFunction),
+                        localFunctions,
+                        reportDiagnostics: false);
+                }
+
+                changed = localFunctions.Changed;
+            }
+            while (changed);
         }
 
         foreach (var localFunction in cfg.LocalFunctions)
         {
-            localFunctionStates.TryGetValue(localFunction, out var callState);
             AnalyzeControlFlowGraph(
                 cfg.GetLocalFunctionControlFlowGraph(localFunction),
                 context,
                 symbols,
-                callState,
-                localFunctionStates);
+                localFunctions.GetState(localFunction),
+                localFunctions,
+                reportDiagnostics);
+        }
+    }
+
+    private static void DrainFlowWorklist(
+        in System.Collections.Immutable.ImmutableArray<BasicBlock> blocks,
+        OperationBlockAnalysisContext context,
+        WellKnownSymbols symbols,
+        Dictionary<CaptureId, HashSet<ISymbol>> captureTargets,
+        Dictionary<CaptureId, QuantitySource?[]> captureTupleSources,
+        Dictionary<int, List<int>> tryToCatchOrdinals,
+        Dictionary<int, List<int>>? tryToFinallyOrdinals,
+        Dictionary<int, Dictionary<object, QuantitySource>>? finallyExceptionSeeds,
+        in FlowWorklist flow,
+        bool propagateFinallyExits)
+    {
+        while (flow.TryDequeue(out var ordinal))
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+
+            var block = blocks[ordinal];
+            var entryState = flow.EntryStates[ordinal];
+            if (!block.IsReachable || entryState is null)
+            {
+                continue;
+            }
+
+            var state = CloneState(entryState);
+            var walk = new WalkContext(
+                context,
+                symbols,
+                state,
+                captureTargets,
+                captureTupleSources,
+                reportDiagnostics: false,
+                null,
+                null,
+                null);
+            tryToCatchOrdinals.TryGetValue(ordinal, out var catchOrdinals);
+            List<int>? finallyOrdinals = null;
+            tryToFinallyOrdinals?.TryGetValue(ordinal, out finallyOrdinals);
+
+            PropagateExceptionHandlers(catchOrdinals, finallyOrdinals, finallyExceptionSeeds, state, in flow);
+
+            foreach (var operation in block.Operations)
+            {
+                WalkOperation(operation, in walk, enclosingReportedSeverity: null);
+                PropagateExceptionHandlers(catchOrdinals, finallyOrdinals, finallyExceptionSeeds, state, in flow);
+            }
+
+            if (block.BranchValue is not null)
+            {
+                WalkOperation(block.BranchValue, in walk, enclosingReportedSeverity: null);
+                PropagateExceptionHandlers(catchOrdinals, finallyOrdinals, finallyExceptionSeeds, state, in flow);
+            }
+
+            var alwaysTrueBranch = IsAlwaysMatchingPattern(block.BranchValue);
+            if (!alwaysTrueBranch || block.ConditionKind != ControlFlowConditionKind.WhenTrue)
+            {
+                flow.PropagateBranch(block.FallThroughSuccessor, state);
+            }
+
+            if (!alwaysTrueBranch || block.ConditionKind != ControlFlowConditionKind.WhenFalse)
+            {
+                flow.PropagateBranch(block.ConditionalSuccessor, state);
+            }
+
+            if (propagateFinallyExits && IsFinallyExitBlock(block, out var finallyRegion))
+            {
+                flow.RecordFinallyExit(finallyRegion, state);
+            }
+        }
+    }
+
+    private static void PropagateExceptionHandlers(
+        List<int>? catchOrdinals,
+        List<int>? finallyOrdinals,
+        Dictionary<int, Dictionary<object, QuantitySource>>? finallyExceptionSeeds,
+        Dictionary<object, QuantitySource> state,
+        in FlowWorklist flow)
+    {
+        flow.PropagateToTargets(catchOrdinals, state);
+        if (finallyOrdinals is null || finallyExceptionSeeds is null || state.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var finallyOrdinal in finallyOrdinals)
+        {
+            if (!finallyExceptionSeeds.TryGetValue(finallyOrdinal, out var seed))
+            {
+                seed = CreateState();
+                finallyExceptionSeeds[finallyOrdinal] = seed;
+            }
+
+            MergeSymbolEntries(seed, state);
         }
     }
 
@@ -183,9 +306,16 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         {
             case IFlowCaptureOperation capture:
                 WalkOperation(capture.Value, in walk, enclosingReportedSeverity: null);
-                if (UnwrapTrackedSymbol(capture.Value, walk.CaptureTargets) is { } capturedSymbol)
+                AddCaptureTargets(capture.Id, capture.Value, walk.CaptureTargets);
+                var tupleSources = GetTupleElementSources(
+                    capture.Value,
+                    walk.State,
+                    walk.CaptureTupleSources,
+                    walk.Symbols,
+                    cancellationToken);
+                if (tupleSources is not null)
                 {
-                    walk.CaptureTargets[capture.Id] = capturedSymbol;
+                    MergeCaptureTupleSources(capture.Id, tupleSources, walk.CaptureTupleSources);
                 }
 
                 SetState(walk.State, capture.Id, FindSource(capture.Value, walk.State, walk.Symbols, cancellationToken));
@@ -196,19 +326,15 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 {
                     WalkOperation(declarator.Initializer.Value, in walk, enclosingReportedSeverity: null);
                     var initSource = FindSource(declarator.Initializer.Value, walk.State, walk.Symbols, cancellationToken);
-                    SetTrackedState(walk.State, declarator.Symbol, declarator.Symbol, initSource, walk.DeferredClosures);
+                    SetSymbolState(declarator.Symbol, initSource, in walk);
                 }
 
                 return;
 
             case ISimpleAssignmentOperation assignment:
                 WalkOperation(assignment.Value, in walk, enclosingReportedSeverity);
-                if (TryGetTrackedKey(assignment.Target, walk.CaptureTargets, out var assignedKey, out var assignedSymbol))
-                {
-                    var assignedSource = FindSource(assignment.Value, walk.State, walk.Symbols, cancellationToken);
-                    SetTrackedState(walk.State, assignedKey, assignedSymbol, assignedSource, walk.DeferredClosures);
-                }
-                else
+                var assignedSource = FindSource(assignment.Value, walk.State, walk.Symbols, cancellationToken);
+                if (!AssignTrackedTarget(assignment.Target, assignedSource, in walk))
                 {
                     WalkOperation(assignment.Target, in walk, enclosingReportedSeverity: null);
                 }
@@ -222,7 +348,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             case IIsPatternOperation isPattern:
                 WalkOperation(isPattern.Value, in walk, enclosingReportedSeverity: null);
-                ApplyPatternBinding(isPattern.Pattern, isPattern.Value, walk.State, walk.Symbols, cancellationToken);
+                ApplyPatternBinding(
+                    isPattern.Pattern,
+                    isPattern.Value,
+                    walk.State,
+                    walk.CaptureTupleSources,
+                    walk.Symbols,
+                    cancellationToken);
                 WalkOperation(isPattern.Pattern, in walk, enclosingReportedSeverity: null);
                 return;
 
@@ -236,7 +368,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out, } argument:
                 WalkOperation(argument.Value, in walk, enclosingReportedSeverity: null);
-                if (UnwrapTrackedSymbol(argument.Value, walk.CaptureTargets) is { } refSymbol)
+                if (TryGetSingleTrackedSymbol(argument.Value, walk.CaptureTargets) is { } refSymbol)
                 {
                     walk.State.Remove(refSymbol);
                 }
@@ -246,7 +378,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         if (operation is IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction, } localCall)
         {
-            RecordLocalFunctionState(localCall.TargetMethod, walk.State, walk.LocalFunctionStates);
+            walk.LocalFunctions?.Record(localCall.TargetMethod, walk.State);
         }
 
         if (TryGetCalculationName(operation, walk.Symbols, out var calculationName))
@@ -269,11 +401,9 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
 
             WalkCalculationChildren(operation, in walk, nextSeverity);
-            if (operation is ICompoundAssignmentOperation compound
-                && source is not null
-                && TryGetTrackedKey(compound.Target, walk.CaptureTargets, out var compoundKey, out var compoundSymbol))
+            if (operation is ICompoundAssignmentOperation compound && source is not null)
             {
-                SetTrackedState(walk.State, compoundKey, compoundSymbol, source, walk.DeferredClosures);
+                AssignTrackedTarget(compound.Target, source, in walk);
             }
 
             return;
@@ -304,10 +434,9 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return;
         }
 
-        if (TryGetTrackedKey(target, walk.CaptureTargets, out var targetKey, out var targetSymbol))
+        var source = FindSource(value, walk.State, walk.Symbols, walk.Context.CancellationToken);
+        if (AssignTrackedTarget(target, source, in walk))
         {
-            var source = FindSource(value, walk.State, walk.Symbols, walk.Context.CancellationToken);
-            SetTrackedState(walk.State, targetKey, targetSymbol, source, walk.DeferredClosures);
             return;
         }
 
@@ -340,6 +469,83 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
     }
 
+    private static bool AssignTrackedTarget(IOperation target, QuantitySource? source, in WalkContext walk)
+    {
+        switch (target)
+        {
+            case ILocalReferenceOperation local:
+                SetSymbolState(local.Local, source, in walk);
+                return true;
+
+            case IParameterReferenceOperation parameter:
+                SetSymbolState(parameter.Parameter, source, in walk);
+                return true;
+
+            case IFlowCaptureReferenceOperation capture:
+                SetState(walk.State, capture.Id, source);
+                if (walk.CaptureTargets.TryGetValue(capture.Id, out var targets))
+                {
+                    if (source is not null)
+                    {
+                        foreach (var symbol in targets)
+                        {
+                            if (targets.Count == 1)
+                            {
+                                SetState(walk.State, symbol, source);
+                            }
+                            else
+                            {
+                                MergeEntry(walk.State, symbol, source.Value);
+                            }
+
+                            RecordSymbolTaint(symbol, source.Value, in walk);
+                        }
+                    }
+                    else if (targets.Count == 1)
+                    {
+                        walk.State.Remove(GetSingleSymbol(targets));
+                    }
+                }
+
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static void SetSymbolState(ISymbol symbol, QuantitySource? source, in WalkContext walk)
+    {
+        SetState(walk.State, symbol, source);
+        if (source is null)
+        {
+            return;
+        }
+
+        RecordSymbolTaint(symbol, source.Value, in walk);
+    }
+
+    private static void RecordSymbolTaint(ISymbol symbol, in QuantitySource source, in WalkContext walk)
+    {
+        if (walk.BlockTaint is not null)
+        {
+            MergeEntry(walk.BlockTaint, symbol, source);
+        }
+
+        if (walk.DeferredClosures is null)
+        {
+            return;
+        }
+
+        foreach (var closure in walk.DeferredClosures)
+        {
+            if (closure.BlockOrdinal < 0)
+            {
+                MergeEntry(closure.Snapshot, symbol, source);
+            }
+        }
+    }
+
     private static bool IsAlwaysMatchingPattern(IOperation? branchValue)
     {
         if (branchValue is not IIsPatternOperation isPattern)
@@ -348,8 +554,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
 
         var valueType = isPattern.Value.Type;
-        var isNonNullableValue = valueType is { IsValueType: true, }
-            && valueType.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
+        var isNonNullableValue = valueType is { IsValueType: true, } && !IsNullableValueType(valueType);
 
         return isPattern.Pattern switch
         {
@@ -363,50 +568,50 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         };
     }
 
-    private static Dictionary<int, List<int>> BuildTryToCatchMap(ControlFlowRegion root)
+    private static void CollectExceptionHandlerRegions(
+        ControlFlowRegion region,
+        Dictionary<int, List<int>> catchMap,
+        Dictionary<int, List<int>> finallyMap)
     {
-        var map = new Dictionary<int, List<int>>();
-        CollectTryCatchRegions(root, map);
-        return map;
-    }
-
-    private static void CollectTryCatchRegions(ControlFlowRegion region, Dictionary<int, List<int>> map)
-    {
-        if (region.Kind == ControlFlowRegionKind.TryAndCatch)
+        if (region.Kind is ControlFlowRegionKind.TryAndCatch or ControlFlowRegionKind.TryAndFinally)
         {
             ControlFlowRegion? tryRegion = null;
-            List<int>? catchEntries = null;
+            List<int>? handlerEntries = null;
+            var targetMap = region.Kind == ControlFlowRegionKind.TryAndCatch ? catchMap : finallyMap;
+
             foreach (var nested in region.NestedRegions)
             {
                 if (nested.Kind == ControlFlowRegionKind.Try)
                 {
                     tryRegion = nested;
                 }
-                else if (nested.Kind is ControlFlowRegionKind.Catch or ControlFlowRegionKind.FilterAndHandler)
+                else if (nested.Kind is ControlFlowRegionKind.Catch
+                    or ControlFlowRegionKind.FilterAndHandler
+                    or ControlFlowRegionKind.Finally)
                 {
-                    catchEntries ??= [];
-                    catchEntries.Add(nested.FirstBlockOrdinal);
+                    handlerEntries ??= [];
+                    handlerEntries.Add(nested.FirstBlockOrdinal);
                 }
             }
 
-            if (tryRegion is not null && catchEntries is not null)
+            if (tryRegion is not null && handlerEntries is not null)
             {
                 for (var ordinal = tryRegion.FirstBlockOrdinal; ordinal <= tryRegion.LastBlockOrdinal; ordinal++)
                 {
-                    if (!map.TryGetValue(ordinal, out var list))
+                    if (!targetMap.TryGetValue(ordinal, out var list))
                     {
                         list = [];
-                        map[ordinal] = list;
+                        targetMap[ordinal] = list;
                     }
 
-                    list.AddRange(catchEntries);
+                    list.AddRange(handlerEntries);
                 }
             }
         }
 
         foreach (var nested in region.NestedRegions)
         {
-            CollectTryCatchRegions(nested, map);
+            CollectExceptionHandlerRegions(nested, catchMap, finallyMap);
         }
     }
 
@@ -444,6 +649,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         int startOrdinal,
         Dictionary<object, QuantitySource>?[] blockTaints,
         Dictionary<int, List<int>> tryToCatchOrdinals,
+        Dictionary<int, List<int>> tryToFinallyOrdinals,
         IReadOnlyDictionary<ControlFlowRegion, HashSet<int>> finallyExitTargets,
         Dictionary<object, QuantitySource> target)
     {
@@ -455,7 +661,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         var visited = new bool[cfg.Blocks.Length];
         var queue = new Queue<int>();
         visited[startOrdinal] = true;
-        EnqueueReachableSuccessors(cfg.Blocks[startOrdinal], tryToCatchOrdinals, finallyExitTargets, visited, queue);
+        EnqueueReachableSuccessors(
+            cfg.Blocks[startOrdinal],
+            tryToCatchOrdinals,
+            tryToFinallyOrdinals,
+            finallyExitTargets,
+            visited,
+            queue);
 
         while (queue.Count > 0)
         {
@@ -465,27 +677,28 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 MergeSymbolEntries(target, blockState);
             }
 
-            EnqueueReachableSuccessors(cfg.Blocks[ordinal], tryToCatchOrdinals, finallyExitTargets, visited, queue);
+            EnqueueReachableSuccessors(
+                cfg.Blocks[ordinal],
+                tryToCatchOrdinals,
+                tryToFinallyOrdinals,
+                finallyExitTargets,
+                visited,
+                queue);
         }
     }
 
     private static void EnqueueReachableSuccessors(
         BasicBlock block,
         Dictionary<int, List<int>> tryToCatchOrdinals,
+        Dictionary<int, List<int>> tryToFinallyOrdinals,
         IReadOnlyDictionary<ControlFlowRegion, HashSet<int>> finallyExitTargets,
         bool[] visited,
         Queue<int> queue)
     {
         EnqueueBranch(block.FallThroughSuccessor);
         EnqueueBranch(block.ConditionalSuccessor);
-
-        if (tryToCatchOrdinals.TryGetValue(block.Ordinal, out var catchOrdinals))
-        {
-            foreach (var catchOrdinal in catchOrdinals)
-            {
-                Enqueue(catchOrdinal);
-            }
-        }
+        EnqueueHandlers(tryToCatchOrdinals);
+        EnqueueHandlers(tryToFinallyOrdinals);
 
         if (!IsFinallyExitBlock(block, out var finallyRegion)
             || !finallyExitTargets.TryGetValue(finallyRegion, out var exitTargets))
@@ -496,6 +709,19 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         foreach (var exitTarget in exitTargets)
         {
             Enqueue(exitTarget);
+        }
+
+        void EnqueueHandlers(Dictionary<int, List<int>> map)
+        {
+            if (!map.TryGetValue(block.Ordinal, out var ordinals))
+            {
+                return;
+            }
+
+            foreach (var handlerOrdinal in ordinals)
+            {
+                Enqueue(handlerOrdinal);
+            }
         }
 
         void EnqueueBranch(ControlFlowBranch? branch)
@@ -530,59 +756,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
     }
 
-    private static void RecordLocalFunctionState(
-        IMethodSymbol localFunction,
-        Dictionary<object, QuantitySource> state,
-        Dictionary<IMethodSymbol, Dictionary<object, QuantitySource>>? localFunctionStates)
-    {
-        if (localFunctionStates is null)
-        {
-            return;
-        }
-
-        if (!localFunctionStates.TryGetValue(localFunction, out var target))
-        {
-            target = CreateState();
-            localFunctionStates[localFunction] = target;
-        }
-
-        MergeSymbolEntries(target, state);
-    }
-
-    private static void SetTrackedState(
-        Dictionary<object, QuantitySource> state,
-        object key,
-        ISymbol? underlyingSymbol,
-        QuantitySource? source,
-        List<DeferredClosure>? deferredClosures)
-    {
-        SetState(state, key, source);
-        if (underlyingSymbol is null)
-        {
-            return;
-        }
-
-        if (!ReferenceEquals(key, underlyingSymbol))
-        {
-            SetState(state, underlyingSymbol, source);
-        }
-
-        if (source is null || deferredClosures is null)
-        {
-            return;
-        }
-
-        foreach (var closure in deferredClosures)
-        {
-            if (closure.BlockOrdinal >= 0)
-            {
-                continue;
-            }
-
-            MergeEntry(closure.Snapshot, underlyingSymbol, source.Value);
-        }
-    }
-
     private static void SetState(Dictionary<object, QuantitySource> state, object key, QuantitySource? source)
     {
         if (source is not null)
@@ -612,17 +785,20 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return copy;
     }
 
-    private static void MergeSymbolEntries(
+    private static bool MergeSymbolEntries(
         Dictionary<object, QuantitySource> target,
         Dictionary<object, QuantitySource> source)
     {
+        var changed = false;
         foreach (var pair in source)
         {
-            if (pair.Key is ISymbol)
+            if (pair.Key is ISymbol && MergeEntry(target, pair.Key, pair.Value))
             {
-                MergeEntry(target, pair.Key, pair.Value);
+                changed = true;
             }
         }
+
+        return changed;
     }
 
     private static bool MergeIntoWithChangeTracking(
@@ -662,6 +838,34 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         target[key] = new(preferredType, isBaseValue);
         return true;
+    }
+
+    private sealed class LocalFunctionTracker
+    {
+        private readonly Dictionary<IMethodSymbol, Dictionary<object, QuantitySource>> _states = new(SymbolEqualityComparer.Default);
+
+        public bool Changed { get; set; }
+
+        public Dictionary<object, QuantitySource>? GetState(IMethodSymbol method)
+        {
+            return _states.TryGetValue(method, out var state) ? state : null;
+        }
+
+        public void Record(IMethodSymbol method, Dictionary<object, QuantitySource> state)
+        {
+            if (!_states.TryGetValue(method, out var target))
+            {
+                target = CreateState();
+                _states[method] = target;
+            }
+
+            if (!MergeSymbolEntries(target, state))
+            {
+                return;
+            }
+
+            Changed = true;
+        }
     }
 
     private readonly struct FlowWorklist
@@ -748,12 +952,12 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 return;
             }
 
-            if (branch.Destination is null)
+            if (branch.Destination is not { } destination)
             {
                 return;
             }
 
-            MergeIntoTarget(branch.Destination.Ordinal, state);
+            MergeIntoTarget(destination.Ordinal, state);
         }
 
         public void RecordFinallyExit(ControlFlowRegion finallyRegion, Dictionary<object, QuantitySource> state)
@@ -788,7 +992,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
         }
 
-        private void MergeIntoTarget(int targetOrdinal, Dictionary<object, QuantitySource> source)
+        public void MergeIntoTarget(int targetOrdinal, Dictionary<object, QuantitySource> source)
         {
             var target = EntryStates[targetOrdinal];
             if (target is null)
@@ -818,14 +1022,48 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
     }
 
+    private static void MergeCaptureTupleSources(
+        CaptureId captureId,
+        QuantitySource?[] incoming,
+        Dictionary<CaptureId, QuantitySource?[]> captureTupleSources)
+    {
+        if (!captureTupleSources.TryGetValue(captureId, out var existing) || existing.Length != incoming.Length)
+        {
+            captureTupleSources[captureId] = incoming;
+            return;
+        }
+
+        for (var index = 0; index < incoming.Length; index++)
+        {
+            if (incoming[index] is not { } incomingSource)
+            {
+                continue;
+            }
+
+            if (existing[index] is not { } existingSource)
+            {
+                existing[index] = incomingSource;
+                continue;
+            }
+
+            var preferredType = existingSource.Type.TypeKind == TypeKind.TypeParameter
+                && incomingSource.Type.TypeKind != TypeKind.TypeParameter
+                ? incomingSource.Type
+                : existingSource.Type;
+            existing[index] = new(preferredType, existingSource.IsBaseValue && incomingSource.IsBaseValue);
+        }
+    }
+
     private readonly struct WalkContext(
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<object, QuantitySource> state,
-        Dictionary<CaptureId, ISymbol> captureTargets,
+        Dictionary<CaptureId, HashSet<ISymbol>> captureTargets,
+        Dictionary<CaptureId, QuantitySource?[]> captureTupleSources,
         bool reportDiagnostics,
+        Dictionary<object, QuantitySource>? blockTaint,
         List<DeferredClosure>? deferredClosures,
-        Dictionary<IMethodSymbol, Dictionary<object, QuantitySource>>? localFunctionStates)
+        LocalFunctionTracker? localFunctions)
     {
         public OperationBlockAnalysisContext Context { get; } = context;
 
@@ -833,13 +1071,17 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         public Dictionary<object, QuantitySource> State { get; } = state;
 
-        public Dictionary<CaptureId, ISymbol> CaptureTargets { get; } = captureTargets;
+        public Dictionary<CaptureId, HashSet<ISymbol>> CaptureTargets { get; } = captureTargets;
+
+        public Dictionary<CaptureId, QuantitySource?[]> CaptureTupleSources { get; } = captureTupleSources;
 
         public bool ReportDiagnostics { get; } = reportDiagnostics;
 
+        public Dictionary<object, QuantitySource>? BlockTaint { get; } = blockTaint;
+
         public List<DeferredClosure>? DeferredClosures { get; } = deferredClosures;
 
-        public Dictionary<IMethodSymbol, Dictionary<object, QuantitySource>>? LocalFunctionStates { get; } = localFunctionStates;
+        public LocalFunctionTracker? LocalFunctions { get; } = localFunctions;
     }
 
     private sealed class TaintKeyComparer : IEqualityComparer<object>
@@ -848,12 +1090,9 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         public new bool Equals(object? x, object? y)
         {
-            if (x is ISymbol sx && y is ISymbol sy)
-            {
-                return SymbolEqualityComparer.Default.Equals(sx, sy);
-            }
-
-            return EqualityComparer<object?>.Default.Equals(x, y);
+            return x is ISymbol sx && y is ISymbol sy
+                ? SymbolEqualityComparer.Default.Equals(sx, sy)
+                : EqualityComparer<object?>.Default.Equals(x, y);
         }
 
         public int GetHashCode(object obj)

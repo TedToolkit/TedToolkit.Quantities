@@ -79,20 +79,20 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         "Truncate",
     };
 
-    private static ITypeSymbol? UnwrapNullable(ITypeSymbol? type)
-    {
-        return type is INamedTypeSymbol nullable
-            && nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && nullable.TypeArguments.Length == 1
-            ? nullable.TypeArguments[0]
-            : type;
-    }
-
     private static bool IsNullableValueType(ITypeSymbol? type)
     {
-        return type is INamedTypeSymbol nullable
-            && nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && nullable.TypeArguments.Length == 1;
+        return type is INamedTypeSymbol
+        {
+            OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+            TypeArguments.Length: 1,
+        };
+    }
+
+    private static ITypeSymbol? UnwrapNullable(ITypeSymbol? type)
+    {
+        return IsNullableValueType(type)
+            ? ((INamedTypeSymbol)type!).TypeArguments[0]
+            : type;
     }
 
     private static bool IsTransparentValueNode(IOperation operation, WellKnownSymbols symbols)
@@ -188,6 +188,15 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     private static bool RequiresBaseUnitForAlternative(string methodName)
     {
         return methodName is "Floor" or "Ceiling" or "Round";
+    }
+
+    private static bool PreservesQuantityDimension(IOperation operation)
+    {
+        return operation is not IInvocationOperation invocation
+            || invocation.TargetMethod.Name is "Abs" or "Ceiling" or "Clamp" or "CopySign" or "Floor"
+                or "Lerp" or "Max" or "MaxMagnitude" or "MaxMagnitudeNumber" or "MaxNumber"
+                or "Min" or "MinMagnitude" or "MinMagnitudeNumber" or "MinNumber"
+                or "Round" or "Truncate";
     }
 
     private static bool HasDirectQuantityMemberAlternative(
@@ -287,21 +296,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static ITypeSymbol? GetQuantityValueType(ITypeSymbol quantityType, WellKnownSymbols symbols)
     {
-        if (symbols.QuantityValueInterface is null)
-        {
-            return null;
-        }
-
-        foreach (var candidate in EnumerateCandidateTypes(quantityType))
-        {
-            if (candidate is INamedTypeSymbol { IsGenericType: true, } named
-                && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, symbols.QuantityValueInterface))
-            {
-                return named.TypeArguments[0];
-            }
-        }
-
-        return null;
+        return FindGenericInterface(quantityType, symbols.QuantityValueInterface)?.TypeArguments[0];
     }
 
     private static bool IsNumericOperatorMethod(IMethodSymbol? operatorMethod, WellKnownSymbols symbols)
@@ -356,26 +351,26 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return true;
         }
 
-        return IsNumberBaseType(type, symbols);
+        return FindGenericInterface(type, symbols.NumberBaseInterface) is not null;
     }
 
-    private static bool IsNumberBaseType(ITypeSymbol type, WellKnownSymbols symbols)
+    private static INamedTypeSymbol? FindGenericInterface(ITypeSymbol type, INamedTypeSymbol? genericInterface)
     {
-        if (symbols.NumberBaseInterface is null)
+        if (genericInterface is null)
         {
-            return false;
+            return null;
         }
 
         foreach (var candidate in EnumerateCandidateTypes(type))
         {
             if (candidate is INamedTypeSymbol { IsGenericType: true, } named
-                && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, symbols.NumberBaseInterface))
+                && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, genericInterface))
             {
-                return true;
+                return named;
             }
         }
 
-        return false;
+        return null;
     }
 
     private static IEnumerable<ITypeSymbol> EnumerateCandidateTypes(ITypeSymbol? type)
