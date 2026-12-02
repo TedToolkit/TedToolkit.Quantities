@@ -445,64 +445,25 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             case IConversionOperation conversion:
                 var operandSource = WalkOperation(conversion.Operand, in walk);
-                if (!IsNumeric(conversion.Type, walk.Symbols))
-                {
-                    return null;
-                }
-
-                return GetQuantityType(conversion.Operand.Type, walk.Symbols) is { } convType
-                    ? new QuantitySource(convType, isBaseValue: true)
-                    : operandSource;
-
-            case IPropertyReferenceOperation property:
-                var propInstanceSource = property.Instance is not null
-                    ? WalkOperation(property.Instance, in walk)
+                return IsNumeric(conversion.Type, walk.Symbols)
+                    ? FindDirectSource(conversion, walk.Symbols) ?? operandSource
                     : null;
-                foreach (var argument in property.Arguments)
-                {
-                    WalkOperation(argument, in walk);
-                }
 
-                if (property.Property.Name == "Value"
+            case IPropertyReferenceOperation property
+                when property.Property.Name == "Value"
                     && property.Instance is not null
-                    && IsNullableValueType(property.Instance.Type))
-                {
-                    return propInstanceSource;
-                }
-
-                return FindQuantityPropertySource(property.Instance?.Type, property.Property, property.Type, walk.Symbols);
+                    && IsNullableValueType(property.Instance.Type):
+                return WalkOperation(property.Instance, in walk);
 
             case IInvocationOperation nullableGet
                 when nullableGet.TargetMethod.Name == "GetValueOrDefault"
                     && nullableGet.Instance is not null
                     && IsNullableValueType(nullableGet.Instance.Type):
                 var nullableInstanceSource = WalkOperation(nullableGet.Instance, in walk);
-                QuantitySource? fallbackArgSource = null;
-                for (var index = 0; index < nullableGet.Arguments.Length; index++)
-                {
-                    var currentArgSource = WalkOperation(nullableGet.Arguments[index], in walk);
-                    if (index == 0)
-                    {
-                        fallbackArgSource = currentArgSource;
-                    }
-                }
-
+                var fallbackArgSource = nullableGet.Arguments.Length == 1
+                    ? WalkOperation(nullableGet.Arguments[0], in walk)
+                    : null;
                 return nullableInstanceSource ?? fallbackArgSource;
-
-            case IInvocationOperation { TargetMethod.Name: "As", } asInvocation
-                when IsNumeric(asInvocation.Type, walk.Symbols)
-                    && GetQuantityType(asInvocation.Instance?.Type, walk.Symbols) is { } asType:
-                if (asInvocation.Instance is not null)
-                {
-                    WalkOperation(asInvocation.Instance, in walk);
-                }
-
-                foreach (var argument in asInvocation.Arguments)
-                {
-                    WalkOperation(argument, in walk);
-                }
-
-                return new QuantitySource(asType, isBaseValue: false);
 
             case IInvocationOperation delegateInvoke
                 when delegateInvoke.TargetMethod.ContainingType?.TypeKind == TypeKind.Delegate
@@ -526,13 +487,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             WalkOperation(child, in walk);
         }
 
-        if (operation is not IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction, } localCall)
+        if (operation is IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction, } localCall)
         {
+            walk.LocalFunctions?.Record(localCall.TargetMethod, walk.State);
             return null;
         }
 
-        walk.LocalFunctions?.Record(localCall.TargetMethod, walk.State);
-        return null;
+        return FindDirectSource(operation, walk.Symbols);
     }
 
     private static QuantitySource? WalkCalculation(
@@ -609,22 +570,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         if (walk.PendingDiagnostics is { } pending)
         {
             var descriptor = hasAlternative ? Rule : UncoveredRule;
-            var severity = descriptor.DefaultSeverity;
-            if (taintedRanges is not null)
-            {
-                for (var rangeIndex = taintedRanges.Count - 1; rangeIndex >= 0; rangeIndex--)
-                {
-                    var (start, end) = taintedRanges[rangeIndex];
-                    for (var diagIndex = end - 1; diagIndex >= start; diagIndex--)
-                    {
-                        if (pending[diagIndex].Descriptor.DefaultSeverity <= severity)
-                        {
-                            pending.RemoveAt(diagIndex);
-                        }
-                    }
-                }
-            }
-
+            RemoveCoveredDiagnostics(pending, taintedRanges, descriptor.DefaultSeverity);
             pending.Add(new(descriptor, operation.Syntax.GetLocation(), source.Value.Type.Name, calculationName));
         }
 
@@ -657,6 +603,29 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
 
         return operandSource;
+    }
+
+    private static void RemoveCoveredDiagnostics(
+        List<PendingDiagnostic> pending,
+        List<(int Start, int End)>? taintedRanges,
+        DiagnosticSeverity severity)
+    {
+        if (taintedRanges is null)
+        {
+            return;
+        }
+
+        for (var rangeIndex = taintedRanges.Count - 1; rangeIndex >= 0; rangeIndex--)
+        {
+            var (start, end) = taintedRanges[rangeIndex];
+            for (var diagIndex = end - 1; diagIndex >= start; diagIndex--)
+            {
+                if (pending[diagIndex].Descriptor.DefaultSeverity <= severity)
+                {
+                    pending.RemoveAt(diagIndex);
+                }
+            }
+        }
     }
 
     private static void ApplyDeconstructionAssignment(IOperation target, IOperation value, in WalkContext walk)
