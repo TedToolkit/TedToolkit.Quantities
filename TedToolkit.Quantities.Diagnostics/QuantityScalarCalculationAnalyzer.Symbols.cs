@@ -180,6 +180,107 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return false;
     }
 
+    private static bool HasQuantityAlternative(IOperation operation, ITypeSymbol quantityType)
+    {
+        if (operation is not IInvocationOperation invocation)
+        {
+            return true;
+        }
+
+        return HasQuantityMemberAlternative(
+            quantityType,
+            invocation.TargetMethod.Name,
+            invocation.Arguments.Length);
+    }
+
+    private static bool HasQuantityMemberAlternative(
+        ITypeSymbol quantityType,
+        string methodName,
+        int argumentCount)
+    {
+        var unwrapped = UnwrapNullable(quantityType);
+        if (unwrapped is null)
+        {
+            return false;
+        }
+
+        if (HasDirectQuantityMemberAlternative(unwrapped, methodName, argumentCount))
+        {
+            return true;
+        }
+
+        foreach (var iface in unwrapped.AllInterfaces)
+        {
+            if (HasDirectQuantityMemberAlternative(iface, methodName, argumentCount))
+            {
+                return true;
+            }
+        }
+
+        if (unwrapped is not ITypeParameterSymbol typeParameter)
+        {
+            return false;
+        }
+
+        foreach (var constraint in typeParameter.ConstraintTypes)
+        {
+            if (HasQuantityMemberAlternative(constraint, methodName, argumentCount))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasDirectQuantityMemberAlternative(
+        ITypeSymbol type,
+        string methodName,
+        int argumentCount)
+    {
+        foreach (var member in type.GetMembers(methodName))
+        {
+            if (member.DeclaredAccessibility != Accessibility.Public)
+            {
+                continue;
+            }
+
+            if (methodName == "Sign"
+                && argumentCount == 1
+                && member is IPropertySymbol { IsStatic: false, GetMethod.DeclaredAccessibility: Accessibility.Public, })
+            {
+                return true;
+            }
+
+            if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, } method)
+            {
+                continue;
+            }
+
+            var expectedParameters = method.IsStatic ? argumentCount : argumentCount - 1;
+            if (expectedParameters < 0 || expectedParameters > method.Parameters.Length)
+            {
+                continue;
+            }
+
+            var requiredParameters = 0;
+            foreach (var parameter in method.Parameters)
+            {
+                if (!parameter.IsOptional && !parameter.IsParams)
+                {
+                    requiredParameters++;
+                }
+            }
+
+            if (expectedParameters >= requiredParameters)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static ITypeSymbol? GetQuantityType(ITypeSymbol? type, WellKnownSymbols symbols)
     {
         type = UnwrapNullable(type);

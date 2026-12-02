@@ -80,7 +80,8 @@ Unit data is sourced from the QUDT ontology and available for: **SI**, **CGS** (
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
-| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` when the quantity type provides a direct alternative (such as `Abs`, `Min`, `Max`, `Clamp`, `Floor`, `Ceiling`, `Round`, or `Sign`). |
+| `TTQ0002` | Info | Reports `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` when the quantity type has no direct alternative (such as `Math.Sqrt`, `Math.Sin`, or `Math.Round(length.Millimetre, 2)`). |
 
 To enforce `TTQ0001` as a build error in your repository, configure it in `.editorconfig`:
 

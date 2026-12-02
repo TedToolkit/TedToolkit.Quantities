@@ -16,7 +16,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 {
     private static ITypeSymbol? FindCalculationOperandSource(
         IOperation operation,
-        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        Dictionary<ISymbol, ITypeSymbol> scalarLocals,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
@@ -70,7 +70,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static ITypeSymbol? FindValueSource(
         IOperation operation,
-        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        Dictionary<ISymbol, ITypeSymbol> scalarLocals,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
@@ -80,7 +80,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     private static bool ApplyPatternBinding(
         IPatternOperation pattern,
         IOperation value,
-        Dictionary<ILocalSymbol, ITypeSymbol> locals,
+        Dictionary<ISymbol, ITypeSymbol> locals,
         WellKnownSymbols symbols,
         bool monotonic,
         CancellationToken cancellationToken)
@@ -91,7 +91,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static void ApplyConditionPatternBindings(
         IOperation condition,
-        Dictionary<ILocalSymbol, ITypeSymbol> locals,
+        Dictionary<ISymbol, ITypeSymbol> locals,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
@@ -124,19 +124,38 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         };
     }
 
-    private static ILocalReferenceOperation? UnwrapLocalReference(IOperation operation)
+    private static bool TryGetTrackedSymbol(IOperation operation, out ISymbol symbol)
+    {
+        switch (operation)
+        {
+            case ILocalReferenceOperation local:
+                symbol = local.Local;
+                return true;
+
+            case IParameterReferenceOperation parameter:
+                symbol = parameter.Parameter;
+                return true;
+
+            default:
+                symbol = null!;
+                return false;
+        }
+    }
+
+    private static ISymbol? UnwrapTrackedSymbol(IOperation operation)
     {
         return operation switch
         {
-            ILocalReferenceOperation local => local,
-            IConversionOperation conversion => UnwrapLocalReference(conversion.Operand),
+            ILocalReferenceOperation local => local.Local,
+            IParameterReferenceOperation parameter => parameter.Parameter,
+            IConversionOperation conversion => UnwrapTrackedSymbol(conversion.Operand),
             _ => null,
         };
     }
 
     private static ITypeSymbol? FindAnyArgumentSource(
         in ImmutableArray<IArgumentOperation> arguments,
-        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        Dictionary<ISymbol, ITypeSymbol> scalarLocals,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
@@ -159,7 +178,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static ITypeSymbol? FindSource(
         IOperation operation,
-        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        Dictionary<ISymbol, ITypeSymbol> scalarLocals,
         WellKnownSymbols symbols,
         bool includeCalculations,
         CancellationToken cancellationToken)
@@ -180,6 +199,9 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         switch (operation)
         {
             case ILocalReferenceOperation local when scalarLocals.TryGetValue(local.Local, out var source):
+                return source;
+
+            case IParameterReferenceOperation parameter when scalarLocals.TryGetValue(parameter.Parameter, out var source):
                 return source;
 
             case IPropertyReferenceOperation property
@@ -206,6 +228,10 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             case ISimpleAssignmentOperation assignment:
                 return FindSource(assignment.Value, scalarLocals, symbols, includeCalculations, cancellationToken);
 
+            case ICoalesceAssignmentOperation coalesceAssignment:
+                return FindSource(coalesceAssignment.Target, scalarLocals, symbols, includeCalculations, cancellationToken)
+                    ?? FindSource(coalesceAssignment.Value, scalarLocals, symbols, includeCalculations, cancellationToken);
+
             case IConditionalOperation conditional:
                 return FindConditionalSource(conditional, scalarLocals, symbols, includeCalculations, cancellationToken);
 
@@ -226,7 +252,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static ITypeSymbol? FindConditionalSource(
         IConditionalOperation conditional,
-        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        Dictionary<ISymbol, ITypeSymbol> scalarLocals,
         WellKnownSymbols symbols,
         bool includeCalculations,
         CancellationToken cancellationToken)
@@ -241,7 +267,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static ITypeSymbol? FindSwitchExpressionSource(
         ISwitchExpressionOperation switchExpression,
-        Dictionary<ILocalSymbol, ITypeSymbol> scalarLocals,
+        Dictionary<ISymbol, ITypeSymbol> scalarLocals,
         WellKnownSymbols symbols,
         bool includeCalculations,
         CancellationToken cancellationToken)
@@ -264,7 +290,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         IPatternOperation pattern,
         ITypeSymbol? source,
         ITypeSymbol? inputType,
-        Dictionary<ILocalSymbol, ITypeSymbol> locals,
+        Dictionary<ISymbol, ITypeSymbol> locals,
         WellKnownSymbols symbols,
         bool monotonic,
         CancellationToken cancellationToken)
@@ -332,8 +358,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     }
 
     private static bool UpdateLocal(
-        Dictionary<ILocalSymbol, ITypeSymbol> locals,
-        ILocalSymbol local,
+        Dictionary<ISymbol, ITypeSymbol> locals,
+        ISymbol local,
         ITypeSymbol? source,
         bool monotonic)
     {
