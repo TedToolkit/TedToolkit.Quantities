@@ -127,6 +127,21 @@ The library ships with unit data for multiple systems via `QuantitySystems`:
 | `QuantitySystems.Planck` | Planck units |
 | `QuantitySystems.ALL` | All available units |
 
+## Diagnostics
+
+`TedToolkit.Quantities` ships with a lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`).
+
+| Rule ID | Default Severity | Description |
+|---|---|---|
+| `TTQ0001` | Warning | Reports raw arithmetic or `System.Math` / `System.MathF` calls performed on raw numeric values extracted from an `IQuantity`. |
+
+To escalate `TTQ0001` to a build error, add the following to `.editorconfig`:
+
+```ini
+[*.cs]
+dotnet_diagnostic.TTQ0001.severity = error
+```
+
 ## License
 
 LGPL-3.0 — see [COPYING](https://github.com/TedToolkit/TedToolkit.Quantities/blob/development/COPYING) and [COPYING.LESSER](https://github.com/TedToolkit/TedToolkit.Quantities/blob/development/COPYING.LESSER).

@@ -1,0 +1,136 @@
+// -----------------------------------------------------------------------
+// <copyright file="QuantityScalarCalculationAnalyzerTests.cs" company="TedToolkit">
+// Copyright (c) TedToolkit. All rights reserved.
+// Licensed under the LGPL-3.0 license. See COPYING, COPYING.LESSER file in the project root for full license information.
+// </copyright>
+// -----------------------------------------------------------------------
+
+using System.Collections.Immutable;
+using System.Globalization;
+
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+
+namespace TedToolkit.Quantities.Diagnostics.Tests;
+
+internal sealed class QuantityScalarCalculationAnalyzerTests
+{
+    [Test]
+    [Arguments("double M(Length length) => Math.Abs(length.Millimetre);")]
+    [Arguments("double M(Area area) => Math.Sqrt(area.SquareMetre);")]
+    [Arguments("double M(Length length) => length.Metre + 1;")]
+    [Arguments("double M(Length length) => -length.Metre;")]
+    [Arguments("double M(Length length) => length.As(LengthUnit.Millimetre) * 2;")]
+    [Arguments("double M(Length length) { var raw = length.Metre; return Math.Abs(raw); }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; var alias = raw; return Math.Abs(alias); }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; return raw + 1; }")]
+    [Arguments("float M(Length length) => MathF.Abs((float)length.Metre);")]
+    [Arguments("double M(Length length) => Math.Abs(length.Value);")]
+    [Arguments("double M(Length length) => Math.Abs(length.Metre + 1);")]
+    [Arguments("double M(Length length) { Func<double> calculate = () => Math.Abs(length.Metre); return calculate(); }")]
+    [Arguments("double M(Length length) => Math.Abs((double)length);")]
+    [Arguments("double M(Length length) => (double)length + 1;")]
+    [Arguments("double M(Length length) { var raw = (double)length; return raw + 1; }")]
+    [Arguments("double M(Length length) { double total = 0; total += length.Metre; return total; }")]
+    public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
+    {
+        var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        await Assert.That(diagnostics.Count(
+            d => d.Id == QuantityScalarCalculationAnalyzer.DiagnosticId
+                && d.Severity == DiagnosticSeverity.Warning)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Should_recommend_quantity_operations_in_diagnostic_message()
+    {
+        const string source = "using System; using TedToolkit.Quantities; class Sample { double M(Length length) => Math.Abs(length.Metre); }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        var diagnostic = diagnostics.Single(d => d.Id == QuantityScalarCalculationAnalyzer.DiagnosticId);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        await Assert.That(message).Contains("Length");
+        await Assert.That(message).Contains("System.Math");
+        await Assert.That(message).Contains("TedToolkit.Quantities");
+    }
+
+    [Test]
+    [Arguments("double M(int count) => Math.Abs(count);")]
+    [Arguments("double M(Length length) => length.Millimetre;")]
+    [Arguments("double M(Length length) => (double)length;")]
+    [Arguments("double M(Length length) => length.As(LengthUnit.Millimetre);")]
+    [Arguments("double M(Length length) => Math.PI;")]
+    [Arguments("Length M() => Length.FromMetre(Math.PI);")]
+    [Arguments("Length M(Length a, Length b) => a + b;")]
+    [Arguments("Length M(Length a) => a * 2;")]
+    [Arguments("double M(Length a, Length b) => a / b;")]
+    [Arguments("string M(Length length) => length.Metre + \"m\";")]
+    [Arguments("void M(Length length, Dto dto) => dto.Millimetre = length.Millimetre; class Dto { public double Millimetre { get; set; } }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; raw = 5; return Math.Abs(raw); }")]
+    public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
+    {
+        var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task Should_ignore_unrelated_type_with_same_property_name()
+    {
+        const string source = "using System; class Length { public double Metre => 1; } class Sample { double M(Length length) => Math.Abs(length.Metre); }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task Should_skip_when_quantities_assembly_is_not_referenced()
+    {
+        const string source = "using System; class Length { public double Metre => 1; } class Sample { double M(Length length) => Math.Abs(length.Metre); }";
+
+        var diagnostics = await AnalyzeAsync(source, includeQuantities: false).ConfigureAwait(false);
+
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    private static Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source, bool includeQuantities = true)
+    {
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Select(static path => MetadataReference.CreateFromFile(path));
+
+        if (includeQuantities)
+        {
+            references = references.Concat([
+                MetadataReference.CreateFromFile(typeof(Length).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(IQuantity).Assembly.Location),
+            ]);
+        }
+
+        var compilation = CSharpCompilation.Create(
+            "AnalyzerTest",
+            ImmutableArray.Create(CSharpSyntaxTree.ParseText(source)),
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        var errors = compilation.GetDiagnostics()
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .ToArray();
+        if (errors.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "Test source must compile cleanly: " + string.Join("; ", errors.Select(static error => error.ToString())));
+        }
+
+        return compilation.WithAnalyzers(
+                ImmutableArray.Create<DiagnosticAnalyzer>(new QuantityScalarCalculationAnalyzer()))
+            .GetAnalyzerDiagnosticsAsync();
+    }
+}

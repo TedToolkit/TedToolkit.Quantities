@@ -63,7 +63,8 @@ dotnet add package TedToolkit.Quantities
 | Project | Description |
 |---|---|
 | [`TedToolkit.Quantities`](TedToolkit.Quantities) | Public library and NuGet package |
-| [`TedToolkit.Quantities.Analyzer`](TedToolkit.Quantities.Analyzer) | Roslyn incremental source generator (bundled in the NuGet package) |
+| [`TedToolkit.Quantities.Analyzer`](TedToolkit.Quantities.Analyzer) | Roslyn incremental source generator (bundled in `TedToolkit.Quantities`) |
+| [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics) | Lightweight Roslyn diagnostic analyzer (bundled in `TedToolkit.Quantities`, also flows to `TedToolkit.Quantities.SI.Double` consumers) |
 | [`TedToolkit.Quantities.Data`](TedToolkit.Quantities.Data) | Data models for quantities, units, dimensions, and conversions |
 | [`TedToolkit.Quantities.Generator`](TedToolkit.Quantities.Generator) | Console tool that extracts QUDT ontology data into JSON for the analyzer |
 | [`TedToolkit.Quantities.Tests`](TedToolkit.Quantities.Tests) | Unit tests |
@@ -72,6 +73,21 @@ dotnet add package TedToolkit.Quantities
 ## Quantity Systems
 
 Unit data is sourced from the QUDT ontology and available for: **SI**, **CGS** (including EMU, ESU, Gauss variants), **Imperial**, **US Customary**, **ISQ**, and **Planck**.
+
+## Diagnostics
+
+`TedToolkit.Quantities` ships with a lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`), which also applies automatically to consumers of `TedToolkit.Quantities.SI.Double`.
+
+| Rule ID | Default Severity | Description |
+|---|---|---|
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`) or `System.Math` / `System.MathF` calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.As(...)`, numeric casts, or local variable aliases). |
+
+To enforce `TTQ0001` as a build error in your repository, configure it in `.editorconfig`:
+
+```ini
+[*.cs]
+dotnet_diagnostic.TTQ0001.severity = error
+```
 
 ## Building
 
