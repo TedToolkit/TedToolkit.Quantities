@@ -28,7 +28,15 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             if (context.GetControlFlowGraph(block) is { } cfg)
             {
-                AnalyzeControlFlowGraph(cfg, context, symbols, initialState: null, localDelegates, localFunctions, reportDiagnostics: true);
+                AnalyzeControlFlowGraph(
+                    cfg,
+                    context,
+                    symbols,
+                    initialState: null,
+                    localDelegates,
+                    localFunctions,
+                    reportDiagnostics: true,
+                    runFixpoint: true);
             }
         }
     }
@@ -40,7 +48,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         Dictionary<object, QuantitySource>? initialState,
         LocalDelegateTracker localDelegates,
         LocalFunctionTracker localFunctions,
-        bool reportDiagnostics)
+        bool reportDiagnostics,
+        bool runFixpoint)
     {
         context.CancellationToken.ThrowIfCancellationRequested();
 
@@ -107,7 +116,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             var state = CloneState(entryState);
             var blockTaint = CloneSymbolState(entryState);
-            var pendingDiagnostics = reportDiagnostics ? new List<PendingDiagnostic>() : null;
+            var pendingDiagnostics = reportDiagnostics ? new List<PendingDiagnostic?>() : null;
             var activeBlockClosures = new Dictionary<ILocalSymbol, DeferredClosure>(SymbolEqualityComparer.Default);
             var walk = new WalkContext(
                 context,
@@ -146,7 +155,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
         }
 
-        if (reportDiagnostics && (cfg.LocalFunctions.Length > 0 || deferredClosures.Count > 0))
+        if (runFixpoint && (cfg.LocalFunctions.Length > 0 || deferredClosures.Count > 0))
         {
             bool changed;
             do
@@ -175,7 +184,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                         localFunctions.GetState(localFunction),
                         localDelegates,
                         localFunctions,
-                        reportDiagnostics: false);
+                        reportDiagnostics: false,
+                        runFixpoint: false);
                 }
 
                 changed = localFunctions.Changed || localDelegates.Changed;
@@ -205,7 +215,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 localFunctions.GetState(localFunction),
                 localDelegates,
                 localFunctions,
-                reportDiagnostics);
+                reportDiagnostics,
+                runFixpoint: false);
         }
     }
 
@@ -275,7 +286,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     closureState,
                     localDelegates,
                     localFunctions,
-                    reportDiagnostics);
+                    reportDiagnostics,
+                    runFixpoint: false);
             }
             else if (closure.LocalFunction is not null)
             {
@@ -382,7 +394,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     }
 
     private static void FlushPendingDiagnostics(
-        List<PendingDiagnostic>? pendingDiagnostics,
+        List<PendingDiagnostic?>? pendingDiagnostics,
         OperationBlockAnalysisContext context)
     {
         if (pendingDiagnostics is not { Count: > 0, })
@@ -390,8 +402,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return;
         }
 
-        foreach (var pending in pendingDiagnostics)
+        foreach (var entry in pendingDiagnostics)
         {
+            if (entry is not { } pending)
+            {
+                continue;
+            }
+
             context.ReportDiagnostic(Diagnostic.Create(
                 pending.Descriptor,
                 pending.Location,
@@ -402,7 +419,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         pendingDiagnostics.Clear();
     }
 
-    private static QuantitySource? WalkOperation(IOperation operation, in WalkContext walk)
+    private static WalkResult WalkOperation(IOperation operation, in WalkContext walk)
     {
         var cancellationToken = walk.Context.CancellationToken;
         cancellationToken.ThrowIfCancellationRequested();
@@ -410,8 +427,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         switch (operation)
         {
             case IFlowCaptureOperation capture:
-                var capturedSource = capture.Value is ILocalReferenceOperation { Type.TypeKind: TypeKind.Delegate, }
-                    ? null
+                var capturedResult = capture.Value is ILocalReferenceOperation { Type.TypeKind: TypeKind.Delegate, }
+                    ? default
                     : WalkOperation(capture.Value, in walk);
                 AddCaptureTargets(capture.Id, capture.Value, walk.CaptureTargets);
                 var tupleSources = GetTupleElementSources(
@@ -425,57 +442,57 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     MergeCaptureTupleSources(capture.Id, tupleSources, walk.CaptureTupleSources);
                 }
 
-                SetState(walk.State, capture.Id, capturedSource);
-                return capturedSource;
+                SetState(walk.State, capture.Id, capturedResult.Source);
+                return capturedResult;
 
             case IVariableDeclaratorOperation declarator:
                 if (declarator.Initializer is not null)
                 {
                     var closuresBefore = walk.DeferredClosures?.Count ?? 0;
-                    var initSource = WalkOperation(declarator.Initializer.Value, in walk);
+                    var initSource = WalkOperation(declarator.Initializer.Value, in walk).Source;
                     AssignDeferredClosureLocal(declarator.Symbol, declarator.Initializer.Value, closuresBefore, in walk);
                     SetSymbolState(declarator.Symbol, initSource, in walk);
                 }
 
-                return null;
+                return default;
 
             case ISimpleAssignmentOperation assignment:
                 var closuresBeforeAssign = walk.DeferredClosures?.Count ?? 0;
-                var assignedSource = WalkOperation(assignment.Value, in walk);
+                var assignedResult = WalkOperation(assignment.Value, in walk);
                 if (assignment.Target is ILocalReferenceOperation assignedLocal)
                 {
                     AssignDeferredClosureLocal(assignedLocal.Local, assignment.Value, closuresBeforeAssign, in walk);
                 }
 
-                if (!AssignTrackedTarget(assignment.Target, assignedSource, in walk))
+                if (!AssignTrackedTarget(assignment.Target, assignedResult.Source, in walk))
                 {
                     WalkOperation(assignment.Target, in walk);
                 }
 
-                return assignedSource;
+                return assignedResult;
 
             case IDeconstructionAssignmentOperation deconstruction:
                 WalkOperation(deconstruction.Value, in walk);
                 var readState = CloneState(walk.State);
                 ApplyDeconstructionAssignment(deconstruction.Target, deconstruction.Value, readState, in walk);
-                return null;
+                return default;
 
             case IIsPatternOperation isPattern:
                 WalkOperation(isPattern.Value, in walk);
                 ApplyPatternBinding(isPattern.Pattern, isPattern.Value, in walk);
                 WalkOperation(isPattern.Pattern, in walk);
-                return null;
+                return default;
 
             case IFlowAnonymousFunctionOperation flowLambda:
                 walk.DeferredClosures?.Add(new(flowLambda, localFunction: null, CloneSymbolState(walk.State)));
-                return null;
+                return default;
 
             case IMethodReferenceOperation { Method.MethodKind: MethodKind.LocalFunction, } localFuncRef:
                 walk.DeferredClosures?.Add(new(lambda: null, localFuncRef.Method, CloneSymbolState(walk.State)));
-                return null;
+                return default;
 
             case IArgumentOperation argument:
-                var argValueSource = WalkOperation(argument.Value, in walk);
+                var argValueResult = WalkOperation(argument.Value, in walk);
                 if (argument.Parameter?.RefKind == RefKind.Out)
                 {
                     if (TryGetSingleTrackedSymbol(argument.Value, walk.CaptureTargets) is { } outSymbol)
@@ -483,10 +500,10 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                         walk.State.Remove(outSymbol);
                     }
 
-                    return null;
+                    return default;
                 }
 
-                return argValueSource;
+                return argValueResult;
 
             case ILocalReferenceOperation local:
                 if (local.Type?.TypeKind == TypeKind.Delegate)
@@ -494,10 +511,10 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     walk.LocalDelegates?.MarkEscaped(local.Local);
                 }
 
-                return walk.State.TryGetValue(local.Local, out var localSource) ? localSource : null;
+                return walk.State.TryGetValue(local.Local, out var localSource) ? new(localSource) : default;
 
             case IParameterReferenceOperation parameter:
-                return walk.State.TryGetValue(parameter.Parameter, out var paramSource) ? paramSource : null;
+                return walk.State.TryGetValue(parameter.Parameter, out var paramSource) ? new(paramSource) : default;
 
             case IFlowCaptureReferenceOperation captureRef:
                 if (captureRef.Type?.TypeKind == TypeKind.Delegate
@@ -513,21 +530,26 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     }
                 }
 
-                return walk.State.TryGetValue(captureRef.Id, out var captureSource) ? captureSource : null;
+                return walk.State.TryGetValue(captureRef.Id, out var captureSource) ? new(captureSource) : default;
 
             case IIsNullOperation isNull
                 when isNull.Operand is IFlowCaptureReferenceOperation { Type.TypeKind: TypeKind.Delegate, }
                     or ILocalReferenceOperation { Type.TypeKind: TypeKind.Delegate, }:
-                return null;
+                return default;
 
             case IParenthesizedOperation parenthesized:
                 return WalkOperation(parenthesized.Operand, in walk);
 
             case IConversionOperation conversion:
-                var operandSource = WalkOperation(conversion.Operand, in walk);
-                return IsNumeric(conversion.Type, walk.Symbols)
-                    ? FindDirectSource(conversion, walk.Symbols) ?? operandSource
-                    : null;
+                var operandResult = WalkOperation(conversion.Operand, in walk);
+                if (!IsNumeric(conversion.Type, walk.Symbols))
+                {
+                    return default;
+                }
+
+                return FindDirectSource(conversion, walk.Symbols) is { } directConversionSource
+                    ? new(directConversionSource)
+                    : operandResult;
 
             case IPropertyReferenceOperation property
                 when property.Property.Name == "Value"
@@ -539,11 +561,11 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 when nullableGet.TargetMethod.Name == "GetValueOrDefault"
                     && nullableGet.Instance is not null
                     && IsNullableValueType(nullableGet.Instance.Type):
-                var nullableInstanceSource = WalkOperation(nullableGet.Instance, in walk);
-                var fallbackArgSource = nullableGet.Arguments.Length == 1
+                var nullableInstanceResult = WalkOperation(nullableGet.Instance, in walk);
+                var fallbackArgResult = nullableGet.Arguments.Length == 1
                     ? WalkOperation(nullableGet.Arguments[0], in walk)
-                    : null;
-                return nullableInstanceSource ?? fallbackArgSource;
+                    : default;
+                return nullableInstanceResult.Source is not null ? nullableInstanceResult : fallbackArgResult;
 
             case IInvocationOperation delegateInvoke
                 when delegateInvoke.TargetMethod.ContainingType?.TypeKind == TypeKind.Delegate
@@ -564,7 +586,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     walk.LocalDelegates?.RecordInvocation(delegateLocal, walk.State);
                 }
 
-                return null;
+                return default;
         }
 
         if (TryGetCalculationName(operation, walk.Symbols, out var calculationName))
@@ -580,20 +602,20 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         if (operation is IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction, } localCall)
         {
             walk.LocalFunctions?.Record(localCall.TargetMethod, walk.State);
-            return null;
+            return default;
         }
 
-        return FindDirectSource(operation, walk.Symbols);
+        return new(FindDirectSource(operation, walk.Symbols));
     }
 
-    private static QuantitySource? WalkCalculation(
+    private static WalkResult WalkCalculation(
         IOperation operation,
         string calculationName,
         in WalkContext walk)
     {
-        List<(int Start, int End)>? taintedRanges = null;
+        List<int>? coveredDiagnostics = null;
         QuantitySource? source = null;
-        var preservesDimension = true;
+        QuantitySource? preservedSource = null;
 
         switch (operation)
         {
@@ -604,21 +626,24 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 }
 
                 var hasSelectedAlternative = false;
-                foreach (var argument in invocation.Arguments)
+                var hasSelectedPreservedAlternative = false;
+                for (var index = 0; index < invocation.Arguments.Length; index++)
                 {
+                    var argument = invocation.Arguments[index];
                     if (argument.Parameter?.RefKind == RefKind.Out)
                     {
                         WalkOperation(argument, in walk);
                         continue;
                     }
 
-                    var argSource = EvaluateOperand(argument, in walk, ref taintedRanges);
+                    var argSource = EvaluateOperand(argument, in walk, ref coveredDiagnostics);
                     if (argSource is null)
                     {
                         continue;
                     }
 
-                    if (!hasSelectedAlternative && HasQuantityAlternative(invocation, argSource.Value, walk.Symbols))
+                    var hasArgAlternative = HasQuantityAlternative(invocation, argSource.Value, walk.Symbols);
+                    if (!hasSelectedAlternative && hasArgAlternative)
                     {
                         source = argSource;
                         hasSelectedAlternative = true;
@@ -627,59 +652,79 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     {
                         source ??= argSource;
                     }
+
+                    if (!PreservesArgumentDimension(invocation, index))
+                    {
+                        continue;
+                    }
+
+                    if (!hasSelectedPreservedAlternative && hasArgAlternative)
+                    {
+                        preservedSource = argSource;
+                        hasSelectedPreservedAlternative = true;
+                    }
+                    else
+                    {
+                        preservedSource ??= argSource;
+                    }
                 }
 
-                preservesDimension = PreservesQuantityDimension(invocation);
                 break;
 
             case IBinaryOperation binary:
-                var leftSource = EvaluateOperand(binary.LeftOperand, in walk, ref taintedRanges);
-                var rightSource = EvaluateOperand(binary.RightOperand, in walk, ref taintedRanges);
+                var leftSource = EvaluateOperand(binary.LeftOperand, in walk, ref coveredDiagnostics);
+                var rightSource = EvaluateOperand(binary.RightOperand, in walk, ref coveredDiagnostics);
                 source = leftSource ?? rightSource;
-                preservesDimension = PreservesBinaryQuantityDimension(
-                    binary.OperatorKind,
-                    leftSource is not null,
-                    rightSource is not null);
+                if (PreservesBinaryQuantityDimension(binary.OperatorKind, leftSource is not null, rightSource is not null))
+                {
+                    preservedSource = source;
+                }
+
                 break;
 
             case ICompoundAssignmentOperation compound:
-                var targetSource = EvaluateOperand(compound.Target, in walk, ref taintedRanges);
-                var valueSource = EvaluateOperand(compound.Value, in walk, ref taintedRanges);
+                var targetSource = EvaluateOperand(compound.Target, in walk, ref coveredDiagnostics);
+                var valueSource = EvaluateOperand(compound.Value, in walk, ref coveredDiagnostics);
                 source = targetSource ?? valueSource;
-                preservesDimension = PreservesBinaryQuantityDimension(
-                    compound.OperatorKind,
-                    targetSource is not null,
-                    valueSource is not null);
+                if (PreservesBinaryQuantityDimension(compound.OperatorKind, targetSource is not null, valueSource is not null))
+                {
+                    preservedSource = source;
+                }
+
                 break;
 
             case IUnaryOperation unary:
-                source = EvaluateOperand(unary.Operand, in walk, ref taintedRanges);
+                source = EvaluateOperand(unary.Operand, in walk, ref coveredDiagnostics);
+                preservedSource = source;
                 break;
 
             case IIncrementOrDecrementOperation increment:
-                source = EvaluateOperand(increment.Target, in walk, ref taintedRanges);
+                source = EvaluateOperand(increment.Target, in walk, ref coveredDiagnostics);
+                preservedSource = source;
                 break;
         }
 
         if (source is null)
         {
-            return null;
+            return default;
         }
 
         var hasAlternative = HasQuantityAlternative(operation, source.Value, walk.Symbols);
+        int? diagnosticIndex = null;
         if (walk.PendingDiagnostics is { } pending)
         {
             var descriptor = hasAlternative ? Rule : UncoveredRule;
-            RemoveCoveredDiagnostics(pending, taintedRanges, descriptor.DefaultSeverity);
-            pending.Add(new(descriptor, operation.Syntax.GetLocation(), source.Value.Type.Name, calculationName));
+            RemoveCoveredDiagnostics(pending, coveredDiagnostics, descriptor.DefaultSeverity);
+            diagnosticIndex = pending.Count;
+            pending.Add(new PendingDiagnostic(descriptor, operation.Syntax.GetLocation(), source.Value.Type.Name, calculationName));
         }
 
         QuantitySource? propagatedSource = null;
-        if (preservesDimension)
+        if (preservedSource is not null)
         {
-            propagatedSource = hasAlternative
-                ? source
-                : new QuantitySource(source.Value.Type, isBaseValue: false);
+            propagatedSource = HasQuantityAlternative(operation, preservedSource.Value, walk.Symbols)
+                ? preservedSource
+                : new QuantitySource(preservedSource.Value.Type, isBaseValue: false);
         }
 
         if (operation is ICompoundAssignmentOperation compoundAssignment)
@@ -687,44 +732,39 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             AssignTrackedTarget(compoundAssignment.Target, propagatedSource, in walk);
         }
 
-        return propagatedSource;
+        return new(propagatedSource, propagatedSource is not null ? diagnosticIndex : null);
     }
 
     private static QuantitySource? EvaluateOperand(
         IOperation operand,
         in WalkContext walk,
-        ref List<(int Start, int End)>? taintedRanges)
+        ref List<int>? coveredDiagnostics)
     {
-        var start = walk.PendingDiagnostics?.Count ?? 0;
-        var operandSource = WalkOperation(operand, in walk);
-        if (operandSource is not null && walk.PendingDiagnostics is { Count: var end, } && end > start)
+        var operandResult = WalkOperation(operand, in walk);
+        if (operandResult.Source is not null && operandResult.DiagnosticIndex is { } diagnosticIndex)
         {
-            taintedRanges ??= [];
-            taintedRanges.Add((start, end));
+            coveredDiagnostics ??= [];
+            coveredDiagnostics.Add(diagnosticIndex);
         }
 
-        return operandSource;
+        return operandResult.Source;
     }
 
     private static void RemoveCoveredDiagnostics(
-        List<PendingDiagnostic> pending,
-        List<(int Start, int End)>? taintedRanges,
+        List<PendingDiagnostic?> pending,
+        List<int>? coveredDiagnostics,
         DiagnosticSeverity severity)
     {
-        if (taintedRanges is null)
+        if (coveredDiagnostics is null)
         {
             return;
         }
 
-        for (var rangeIndex = taintedRanges.Count - 1; rangeIndex >= 0; rangeIndex--)
+        foreach (var diagIndex in coveredDiagnostics)
         {
-            var (start, end) = taintedRanges[rangeIndex];
-            for (var diagIndex = end - 1; diagIndex >= start; diagIndex--)
+            if (pending[diagIndex] is { } diag && diag.Descriptor.DefaultSeverity <= severity)
             {
-                if (pending[diagIndex].Descriptor.DefaultSeverity <= severity)
-                {
-                    pending.RemoveAt(diagIndex);
-                }
+                pending[diagIndex] = null;
             }
         }
     }
@@ -750,6 +790,11 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     ApplyDeconstructionAssignment(targetTuple.Elements[index], valueTuple.Elements[index], readState, in walk);
                 }
 
+                for (var index = count; index < targetTuple.Elements.Length; index++)
+                {
+                    ClearDeconstructionTarget(targetTuple.Elements[index], in walk);
+                }
+
                 return;
             }
 
@@ -762,18 +807,55 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     var elementTarget = targetTuple.Elements[index] is IDeclarationExpressionOperation elementDecl
                         ? elementDecl.Expression
                         : targetTuple.Elements[index];
-                    if (!AssignTrackedTarget(elementTarget, tupleSources[index], in walk))
+                    if (elementTarget is ITupleOperation)
+                    {
+                        ClearDeconstructionTarget(elementTarget, in walk);
+                    }
+                    else if (!AssignTrackedTarget(elementTarget, tupleSources[index], in walk))
                     {
                         WalkOperation(elementTarget, in walk);
                     }
                 }
 
+                for (var index = count; index < targetTuple.Elements.Length; index++)
+                {
+                    ClearDeconstructionTarget(targetTuple.Elements[index], in walk);
+                }
+
                 return;
             }
+
+            ClearDeconstructionTarget(targetTuple, in walk);
+            return;
         }
 
         var source = FindSource(value, readState, walk.Symbols, walk.Context.CancellationToken);
         if (AssignTrackedTarget(target, source, in walk))
+        {
+            return;
+        }
+
+        WalkOperation(target, in walk);
+    }
+
+    private static void ClearDeconstructionTarget(IOperation target, in WalkContext walk)
+    {
+        if (target is IDeclarationExpressionOperation declaration)
+        {
+            target = declaration.Expression;
+        }
+
+        if (target is ITupleOperation tuple)
+        {
+            foreach (var element in tuple.Elements)
+            {
+                ClearDeconstructionTarget(element, in walk);
+            }
+
+            return;
+        }
+
+        if (AssignTrackedTarget(target, source: null, in walk))
         {
             return;
         }
@@ -1430,7 +1512,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         Dictionary<object, QuantitySource> state,
         Dictionary<CaptureId, HashSet<ISymbol>> captureTargets,
         Dictionary<CaptureId, QuantitySource?[]> captureTupleSources,
-        List<PendingDiagnostic>? pendingDiagnostics,
+        List<PendingDiagnostic?>? pendingDiagnostics,
         Dictionary<object, QuantitySource>? blockTaint,
         List<DeferredClosure>? deferredClosures,
         Dictionary<ILocalSymbol, DeferredClosure>? activeBlockClosures,
@@ -1447,7 +1529,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         public Dictionary<CaptureId, QuantitySource?[]> CaptureTupleSources { get; } = captureTupleSources;
 
-        public List<PendingDiagnostic>? PendingDiagnostics { get; } = pendingDiagnostics;
+        public List<PendingDiagnostic?>? PendingDiagnostics { get; } = pendingDiagnostics;
 
         public Dictionary<object, QuantitySource>? BlockTaint { get; } = blockTaint;
 
@@ -1504,6 +1586,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         {
             return _invocationStates.TryGetValue(local, out var state) ? state : null;
         }
+    }
+
+    private readonly struct WalkResult(QuantitySource? source, int? diagnosticIndex = null)
+    {
+        public QuantitySource? Source { get; } = source;
+
+        public int? DiagnosticIndex { get; } = diagnosticIndex;
     }
 
     private readonly struct PendingDiagnostic(

@@ -183,13 +183,18 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return methodName is "Floor" or "Ceiling" or "Round" or "Truncate";
     }
 
-    private static bool PreservesQuantityDimension(IOperation operation)
+    private static bool PreservesArgumentDimension(IInvocationOperation invocation, int argumentIndex)
     {
-        return operation is not IInvocationOperation invocation
-            || invocation.TargetMethod.Name is "Abs" or "Ceiling" or "Clamp" or "CopySign" or "Floor"
-                or "Lerp" or "Max" or "MaxMagnitude" or "MaxMagnitudeNumber" or "MaxNumber"
+        return invocation.TargetMethod.Name switch
+        {
+            "CopySign" => argumentIndex == 0,
+            "Lerp" => argumentIndex < 2,
+            "Abs" or "Ceiling" or "Clamp" or "Floor"
+                or "Max" or "MaxMagnitude" or "MaxMagnitudeNumber" or "MaxNumber"
                 or "Min" or "MinMagnitude" or "MinMagnitudeNumber" or "MinNumber"
-                or "Round" or "Truncate";
+                or "Round" or "Truncate" => true,
+            _ => false,
+        };
     }
 
     private static bool PreservesBinaryQuantityDimension(

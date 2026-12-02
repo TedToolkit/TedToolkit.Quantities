@@ -23,9 +23,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         switch (operation)
         {
             case IInvocationOperation invocation:
-                return PreservesQuantityDimension(invocation)
-                    ? FindBestArgumentSource(invocation, state, symbols, cancellationToken)
-                    : null;
+                return FindBestPreservedArgumentSource(invocation, state, symbols, cancellationToken);
 
             case IBinaryOperation binary:
                 var leftSource = FindSource(binary.LeftOperand, state, symbols, cancellationToken);
@@ -52,16 +50,18 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
     }
 
-    private static QuantitySource? FindBestArgumentSource(
+    private static QuantitySource? FindBestPreservedArgumentSource(
         IInvocationOperation invocation,
         Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
         QuantitySource? fallback = null;
-        foreach (var argument in invocation.Arguments)
+        for (var index = 0; index < invocation.Arguments.Length; index++)
         {
-            if (argument.Parameter?.RefKind == RefKind.Out)
+            var argument = invocation.Arguments[index];
+            if (argument.Parameter?.RefKind == RefKind.Out
+                || !PreservesArgumentDimension(invocation, index))
             {
                 continue;
             }
