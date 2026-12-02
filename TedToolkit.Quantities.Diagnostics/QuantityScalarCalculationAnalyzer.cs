@@ -28,7 +28,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer : DiagnosticAnalyz
         "Keep calculations in quantity types",
         "Do not use the raw numeric value of {0} in {1}; use TedToolkit.Quantities operations when available instead of raw scalar calculations",
         "TedToolkit.Quantities",
-        DiagnosticSeverity.Info,
+        DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "Extracting a raw numeric value from a quantity and passing it to raw arithmetic or math methods discards dimensional safety. Prefer TedToolkit.Quantities operations when available, or suppress TTQ0001 at intentional dimensional boundaries.",
         helpLinkUri: "https://github.com/TedToolkit/TedToolkit.Quantities#diagnostics");

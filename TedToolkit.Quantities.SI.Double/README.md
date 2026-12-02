@@ -50,14 +50,14 @@ reference with `TedToolkit.Quantities.SI.Double` and remove the assembly-level `
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
-| `TTQ0001` | Info | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
+| `TTQ0001` | Error | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
 
-To escalate `TTQ0001` to a warning or build error, add the following to `.editorconfig`:
+To adjust `TTQ0001` severity, add the following to `.editorconfig`:
 
 ```ini
 [*.cs]
 dotnet_diagnostic.TTQ0001.severity = warning
-# or: dotnet_diagnostic.TTQ0001.severity = error
+# or: dotnet_diagnostic.TTQ0001.severity = none
 ```
 
 At intentional dimensional or display-rounding boundaries (for example, `Math.Round(length.Millimetre, 2)`), suppress `TTQ0001` locally with `#pragma warning disable TTQ0001`.
