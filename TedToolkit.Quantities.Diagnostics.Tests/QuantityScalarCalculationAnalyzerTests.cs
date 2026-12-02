@@ -33,6 +33,15 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) => (double)length + 1;")]
     [Arguments("double M(Length length) { var raw = (double)length; return raw + 1; }")]
     [Arguments("double M(Length length) { double total = 0; total += length.Metre; return total; }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; raw += 1; return raw; }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; raw++; return raw; }")]
+    [Arguments("double M(Length length) { double raw; raw = length.Metre; return raw + 1; }")]
+    [Arguments("double M(Length length) => double.Abs(length.Metre);")]
+    [Arguments("float M(Length length) => float.Sqrt((float)length.Metre);")]
+    [Arguments("double M(Length? length) => (length?.Metre + 1) ?? 0;")]
+    [Arguments("double M<T>(T quantity) where T : struct, IQuantityValue<double> => Math.Abs(quantity.Value);")]
+    [Arguments("double M(Length length, bool flag) { double raw = 0; if (flag) { raw = length.Metre; } return raw + 1; }")]
+    [Arguments("double M(Length length) => Math.Abs(CountItems(() => length.Metre + 1)); static double CountItems(Func<double> f) => f();")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -59,6 +68,19 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     }
 
     [Test]
+    public async Task Should_report_inner_lambda_calculation_rather_than_unrelated_outer_math_call()
+    {
+        const string source = "using System; using TedToolkit.Quantities; class Sample { double M(Length length) => Math.Abs(CountItems(() => length.Metre + 1)); static double CountItems(Func<double> f) => f(); }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        var diagnostic = diagnostics.Single(d => d.Id == QuantityScalarCalculationAnalyzer.DiagnosticId);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        await Assert.That(message).Contains("an arithmetic operation");
+        await Assert.That(message).DoesNotContain("System.Math");
+    }
+
+    [Test]
     [Arguments("double M(int count) => Math.Abs(count);")]
     [Arguments("double M(Length length) => length.Millimetre;")]
     [Arguments("double M(Length length) => (double)length;")]
@@ -71,6 +93,14 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("string M(Length length) => length.Metre + \"m\";")]
     [Arguments("void M(Length length, Dto dto) => dto.Millimetre = length.Millimetre; class Dto { public double Millimetre { get; set; } }")]
     [Arguments("double M(Length length) { var raw = length.Metre; raw = 5; return Math.Abs(raw); }")]
+    [Arguments("int M(Length length) => -length.Sign;")]
+    [Arguments("int M(Length length) => length.Sign * 2;")]
+    [Arguments("int M(Length length) => Math.Abs(length.Sign);")]
+    [Arguments("int M(Length length) => GetBucketIndex(length.Millimetre) + 1; static int GetBucketIndex(double mm) => (int)mm;")]
+    [Arguments("double M(Length length) => (length.Metre > 0 ? 1.0 : 2.0) + 3.0;")]
+    [Arguments("int M(Length length) => length.Metre.ToString().Length + 1;")]
+    [Arguments("double M(Length length, Length other) => (Length.FromMetre(length.Metre) / other) + 1;")]
+    [Arguments("bool M(Length length) => double.IsNaN(length.Metre);")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
         var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";

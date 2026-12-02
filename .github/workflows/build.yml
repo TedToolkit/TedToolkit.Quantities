@@ -12,6 +12,26 @@ jobs:
     uses: TedToolkit/TedToolkit/.github/workflows/build.yml@b45c29c681eecdec42d23c3324e474a78f1902d9
     secrets: inherit
 
+  diagnostics-tests:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Build analyzer dependencies
+        run: dotnet build TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj -c Release
+
+      - name: Run diagnostics analyzer tests
+        run: dotnet run --project TedToolkit.Quantities.Diagnostics.Tests/TedToolkit.Quantities.Diagnostics.Tests.csproj -c Release
+
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -52,6 +72,9 @@ jobs:
         uses: TedToolkit/TedToolkit/.github/actions/run-build@b45c29c681eecdec42d23c3324e474a78f1902d9
         env:
           BUILD_STAGE: test
+
+      - name: Run diagnostics analyzer tests
+        run: dotnet run --project TedToolkit.Quantities.Diagnostics.Tests/TedToolkit.Quantities.Diagnostics.Tests.csproj -c Release --no-build
 
       - name: Upload test reports
         if: always() && env.BUILD_TEST_PROJECTS != ''
@@ -103,7 +126,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.value }}
 
   release-pr:
-    needs: run-build-project
+    needs: [run-build-project, diagnostics-tests]
     if: github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
     permissions:

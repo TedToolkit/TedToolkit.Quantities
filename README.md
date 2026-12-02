@@ -64,7 +64,7 @@ dotnet add package TedToolkit.Quantities
 |---|---|
 | [`TedToolkit.Quantities`](TedToolkit.Quantities) | Public library and NuGet package |
 | [`TedToolkit.Quantities.Analyzer`](TedToolkit.Quantities.Analyzer) | Roslyn incremental source generator (bundled in `TedToolkit.Quantities`) |
-| [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics) | Lightweight Roslyn diagnostic analyzer (bundled in `TedToolkit.Quantities`, also flows to `TedToolkit.Quantities.SI.Double` consumers) |
+| [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics) | Lightweight Roslyn diagnostic analyzer (bundled in `TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double`) |
 | [`TedToolkit.Quantities.Data`](TedToolkit.Quantities.Data) | Data models for quantities, units, dimensions, and conversions |
 | [`TedToolkit.Quantities.Generator`](TedToolkit.Quantities.Generator) | Console tool that extracts QUDT ontology data into JSON for the analyzer |
 | [`TedToolkit.Quantities.Tests`](TedToolkit.Quantities.Tests) | Unit tests |
@@ -76,11 +76,11 @@ Unit data is sourced from the QUDT ontology and available for: **SI**, **CGS** (
 
 ## Diagnostics
 
-`TedToolkit.Quantities` ships with a lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`), which also applies automatically to consumers of `TedToolkit.Quantities.SI.Double`.
+`TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double` ship with a lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`).
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
-| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`) or `System.Math` / `System.MathF` calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.As(...)`, numeric casts, or local variable aliases). |
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
 
 To enforce `TTQ0001` as a build error in your repository, configure it in `.editorconfig`:
 

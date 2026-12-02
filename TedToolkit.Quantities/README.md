@@ -133,7 +133,7 @@ The library ships with unit data for multiple systems via `QuantitySystems`:
 
 | Rule ID | Default Severity | Description |
 |---|---|---|
-| `TTQ0001` | Warning | Reports raw arithmetic or `System.Math` / `System.MathF` calls performed on raw numeric values extracted from an `IQuantity`. |
+| `TTQ0001` | Warning | Reports raw arithmetic or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity`. |
 
 To escalate `TTQ0001` to a build error, add the following to `.editorconfig`:
 
