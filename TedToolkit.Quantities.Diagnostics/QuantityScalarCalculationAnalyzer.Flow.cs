@@ -17,6 +17,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     private static void AnalyzeBlock(OperationBlockAnalysisContext context, WellKnownSymbols symbols)
     {
         var localFunctions = new LocalFunctionTracker();
+        var localDelegates = new LocalDelegateTracker();
         foreach (var block in context.OperationBlocks)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
@@ -27,7 +28,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             if (context.GetControlFlowGraph(block) is { } cfg)
             {
-                AnalyzeControlFlowGraph(cfg, context, symbols, initialState: null, localFunctions, reportDiagnostics: true);
+                AnalyzeControlFlowGraph(cfg, context, symbols, initialState: null, localDelegates, localFunctions, reportDiagnostics: true);
             }
         }
     }
@@ -37,6 +38,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         OperationBlockAnalysisContext context,
         WellKnownSymbols symbols,
         Dictionary<object, QuantitySource>? initialState,
+        LocalDelegateTracker localDelegates,
         LocalFunctionTracker localFunctions,
         bool reportDiagnostics)
     {
@@ -92,7 +94,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
 
         var deferredClosures = new List<DeferredClosure>();
-        var localDelegates = new LocalDelegateTracker();
         var blockTaints = new Dictionary<object, QuantitySource>?[blocks.Length];
 
         foreach (var block in blocks)
@@ -107,6 +108,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             var state = CloneState(entryState);
             var blockTaint = CloneSymbolState(entryState);
             var pendingDiagnostics = reportDiagnostics ? new List<PendingDiagnostic>() : null;
+            var activeBlockClosures = new Dictionary<ILocalSymbol, DeferredClosure>(SymbolEqualityComparer.Default);
             var walk = new WalkContext(
                 context,
                 symbols,
@@ -116,6 +118,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 pendingDiagnostics,
                 blockTaint,
                 deferredClosures,
+                activeBlockClosures,
                 localDelegates,
                 localFunctions);
             var closuresBeforeBlock = deferredClosures.Count;
@@ -143,14 +146,107 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
         }
 
+        if (reportDiagnostics && (cfg.LocalFunctions.Length > 0 || deferredClosures.Count > 0))
+        {
+            bool changed;
+            do
+            {
+                localFunctions.Changed = false;
+                localDelegates.Changed = false;
+                AnalyzeDeferredClosures(
+                    cfg,
+                    context,
+                    symbols,
+                    deferredClosures,
+                    blockTaints,
+                    tryToCatchOrdinals,
+                    tryToFinallyOrdinals,
+                    flow.FinallyExitTargets,
+                    localDelegates,
+                    localFunctions,
+                    reportDiagnostics: false);
+
+                foreach (var localFunction in cfg.LocalFunctions)
+                {
+                    AnalyzeControlFlowGraph(
+                        cfg.GetLocalFunctionControlFlowGraph(localFunction),
+                        context,
+                        symbols,
+                        localFunctions.GetState(localFunction),
+                        localDelegates,
+                        localFunctions,
+                        reportDiagnostics: false);
+                }
+
+                changed = localFunctions.Changed || localDelegates.Changed;
+            }
+            while (changed);
+        }
+
+        AnalyzeDeferredClosures(
+            cfg,
+            context,
+            symbols,
+            deferredClosures,
+            blockTaints,
+            tryToCatchOrdinals,
+            tryToFinallyOrdinals,
+            flow.FinallyExitTargets,
+            localDelegates,
+            localFunctions,
+            reportDiagnostics);
+
+        foreach (var localFunction in cfg.LocalFunctions)
+        {
+            AnalyzeControlFlowGraph(
+                cfg.GetLocalFunctionControlFlowGraph(localFunction),
+                context,
+                symbols,
+                localFunctions.GetState(localFunction),
+                localDelegates,
+                localFunctions,
+                reportDiagnostics);
+        }
+    }
+
+    private static void AnalyzeDeferredClosures(
+        ControlFlowGraph cfg,
+        OperationBlockAnalysisContext context,
+        WellKnownSymbols symbols,
+        List<DeferredClosure> deferredClosures,
+        Dictionary<object, QuantitySource>?[] blockTaints,
+        Dictionary<int, List<int>> tryToCatchOrdinals,
+        Dictionary<int, List<int>> tryToFinallyOrdinals,
+        IReadOnlyDictionary<ControlFlowRegion, HashSet<int>> finallyExitTargets,
+        LocalDelegateTracker localDelegates,
+        LocalFunctionTracker localFunctions,
+        bool reportDiagnostics)
+    {
         foreach (var closure in deferredClosures)
         {
             Dictionary<object, QuantitySource> closureState;
             if (closure.AssignedLocal is { } assignedLocal && !localDelegates.IsEscaped(assignedLocal))
             {
-                closureState = localDelegates.GetInvocationState(assignedLocal) is { } invocationState
-                    ? CloneState(invocationState)
-                    : CloneState(closure.Snapshot);
+                var sharedInvocationState = closure.OverwrittenInDefiningBlock
+                    ? null
+                    : localDelegates.GetInvocationState(assignedLocal);
+                if (closure.DirectInvocationState is not null || sharedInvocationState is not null)
+                {
+                    closureState = CreateState();
+                    if (closure.DirectInvocationState is not null)
+                    {
+                        MergeSymbolEntries(closureState, closure.DirectInvocationState);
+                    }
+
+                    if (sharedInvocationState is not null)
+                    {
+                        MergeSymbolEntries(closureState, sharedInvocationState);
+                    }
+                }
+                else
+                {
+                    closureState = CloneState(closure.Snapshot);
+                }
             }
             else
             {
@@ -166,7 +262,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     blockTaints,
                     tryToCatchOrdinals,
                     tryToFinallyOrdinals,
-                    flow.FinallyExitTargets,
+                    finallyExitTargets,
                     closureState);
             }
 
@@ -177,6 +273,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     context,
                     symbols,
                     closureState,
+                    localDelegates,
                     localFunctions,
                     reportDiagnostics);
             }
@@ -184,39 +281,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             {
                 localFunctions.Record(closure.LocalFunction, closureState);
             }
-        }
-
-        if (reportDiagnostics && cfg.LocalFunctions.Length > 0)
-        {
-            bool changed;
-            do
-            {
-                localFunctions.Changed = false;
-                foreach (var localFunction in cfg.LocalFunctions)
-                {
-                    AnalyzeControlFlowGraph(
-                        cfg.GetLocalFunctionControlFlowGraph(localFunction),
-                        context,
-                        symbols,
-                        localFunctions.GetState(localFunction),
-                        localFunctions,
-                        reportDiagnostics: false);
-                }
-
-                changed = localFunctions.Changed;
-            }
-            while (changed);
-        }
-
-        foreach (var localFunction in cfg.LocalFunctions)
-        {
-            AnalyzeControlFlowGraph(
-                cfg.GetLocalFunctionControlFlowGraph(localFunction),
-                context,
-                symbols,
-                localFunctions.GetState(localFunction),
-                localFunctions,
-                reportDiagnostics);
         }
     }
 
@@ -251,6 +315,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 captureTargets,
                 captureTupleSources,
                 pendingDiagnostics: null,
+                null,
                 null,
                 null,
                 null,
@@ -345,7 +410,9 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         switch (operation)
         {
             case IFlowCaptureOperation capture:
-                var capturedSource = WalkOperation(capture.Value, in walk);
+                var capturedSource = capture.Value is ILocalReferenceOperation { Type.TypeKind: TypeKind.Delegate, }
+                    ? null
+                    : WalkOperation(capture.Value, in walk);
                 AddCaptureTargets(capture.Id, capture.Value, walk.CaptureTargets);
                 var tupleSources = GetTupleElementSources(
                     capture.Value,
@@ -389,18 +456,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             case IDeconstructionAssignmentOperation deconstruction:
                 WalkOperation(deconstruction.Value, in walk);
-                ApplyDeconstructionAssignment(deconstruction.Target, deconstruction.Value, in walk);
+                var readState = CloneState(walk.State);
+                ApplyDeconstructionAssignment(deconstruction.Target, deconstruction.Value, readState, in walk);
                 return null;
 
             case IIsPatternOperation isPattern:
                 WalkOperation(isPattern.Value, in walk);
-                ApplyPatternBinding(
-                    isPattern.Pattern,
-                    isPattern.Value,
-                    walk.State,
-                    walk.CaptureTupleSources,
-                    walk.Symbols,
-                    cancellationToken);
+                ApplyPatternBinding(isPattern.Pattern, isPattern.Value, in walk);
                 WalkOperation(isPattern.Pattern, in walk);
                 return null;
 
@@ -438,7 +500,25 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 return walk.State.TryGetValue(parameter.Parameter, out var paramSource) ? paramSource : null;
 
             case IFlowCaptureReferenceOperation captureRef:
+                if (captureRef.Type?.TypeKind == TypeKind.Delegate
+                    && walk.LocalDelegates is not null
+                    && walk.CaptureTargets.TryGetValue(captureRef.Id, out var capturedDelegates))
+                {
+                    foreach (var symbol in capturedDelegates)
+                    {
+                        if (symbol is ILocalSymbol delegateLocal)
+                        {
+                            walk.LocalDelegates.MarkEscaped(delegateLocal);
+                        }
+                    }
+                }
+
                 return walk.State.TryGetValue(captureRef.Id, out var captureSource) ? captureSource : null;
+
+            case IIsNullOperation isNull
+                when isNull.Operand is IFlowCaptureReferenceOperation { Type.TypeKind: TypeKind.Delegate, }
+                    or ILocalReferenceOperation { Type.TypeKind: TypeKind.Delegate, }:
+                return null;
 
             case IParenthesizedOperation parenthesized:
                 return WalkOperation(parenthesized.Operand, in walk);
@@ -467,13 +547,23 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
             case IInvocationOperation delegateInvoke
                 when delegateInvoke.TargetMethod.ContainingType?.TypeKind == TypeKind.Delegate
-                    && delegateInvoke.Instance is ILocalReferenceOperation delegateLocal:
+                    && delegateInvoke.Instance is not null
+                    && TryGetSingleTrackedSymbol(delegateInvoke.Instance, walk.CaptureTargets) is ILocalSymbol delegateLocal:
                 foreach (var argument in delegateInvoke.Arguments)
                 {
                     WalkOperation(argument, in walk);
                 }
 
-                walk.LocalDelegates?.RecordInvocation(delegateLocal.Local, walk.State);
+                if (walk.ActiveBlockClosures is not null
+                    && walk.ActiveBlockClosures.TryGetValue(delegateLocal, out var activeClosure))
+                {
+                    activeClosure.RecordDirectInvocation(walk.State);
+                }
+                else
+                {
+                    walk.LocalDelegates?.RecordInvocation(delegateLocal, walk.State);
+                }
+
                 return null;
         }
 
@@ -503,6 +593,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     {
         List<(int Start, int End)>? taintedRanges = null;
         QuantitySource? source = null;
+        var preservesDimension = true;
 
         switch (operation)
         {
@@ -538,18 +629,27 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     }
                 }
 
+                preservesDimension = PreservesQuantityDimension(invocation);
                 break;
 
             case IBinaryOperation binary:
                 var leftSource = EvaluateOperand(binary.LeftOperand, in walk, ref taintedRanges);
                 var rightSource = EvaluateOperand(binary.RightOperand, in walk, ref taintedRanges);
                 source = leftSource ?? rightSource;
+                preservesDimension = PreservesBinaryQuantityDimension(
+                    binary.OperatorKind,
+                    leftSource is not null,
+                    rightSource is not null);
                 break;
 
             case ICompoundAssignmentOperation compound:
                 var targetSource = EvaluateOperand(compound.Target, in walk, ref taintedRanges);
                 var valueSource = EvaluateOperand(compound.Value, in walk, ref taintedRanges);
                 source = targetSource ?? valueSource;
+                preservesDimension = PreservesBinaryQuantityDimension(
+                    compound.OperatorKind,
+                    targetSource is not null,
+                    valueSource is not null);
                 break;
 
             case IUnaryOperation unary:
@@ -574,19 +674,20 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             pending.Add(new(descriptor, operation.Syntax.GetLocation(), source.Value.Type.Name, calculationName));
         }
 
+        QuantitySource? propagatedSource = null;
+        if (preservesDimension)
+        {
+            propagatedSource = hasAlternative
+                ? source
+                : new QuantitySource(source.Value.Type, isBaseValue: false);
+        }
+
         if (operation is ICompoundAssignmentOperation compoundAssignment)
         {
-            AssignTrackedTarget(compoundAssignment.Target, source, in walk);
+            AssignTrackedTarget(compoundAssignment.Target, propagatedSource, in walk);
         }
 
-        if (!PreservesQuantityDimension(operation))
-        {
-            return null;
-        }
-
-        return hasAlternative
-            ? source
-            : new QuantitySource(source.Value.Type, isBaseValue: false);
+        return propagatedSource;
     }
 
     private static QuantitySource? EvaluateOperand(
@@ -628,25 +729,50 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
     }
 
-    private static void ApplyDeconstructionAssignment(IOperation target, IOperation value, in WalkContext walk)
+    private static void ApplyDeconstructionAssignment(
+        IOperation target,
+        IOperation value,
+        Dictionary<object, QuantitySource> readState,
+        in WalkContext walk)
     {
         if (target is IDeclarationExpressionOperation declaration)
         {
             target = declaration.Expression;
         }
 
-        if (target is ITupleOperation targetTuple && UnwrapTuple(value) is { } valueTuple)
+        if (target is ITupleOperation targetTuple)
         {
-            var count = Math.Min(targetTuple.Elements.Length, valueTuple.Elements.Length);
-            for (var index = 0; index < count; index++)
+            if (UnwrapTuple(value) is { } valueTuple)
             {
-                ApplyDeconstructionAssignment(targetTuple.Elements[index], valueTuple.Elements[index], in walk);
+                var count = Math.Min(targetTuple.Elements.Length, valueTuple.Elements.Length);
+                for (var index = 0; index < count; index++)
+                {
+                    ApplyDeconstructionAssignment(targetTuple.Elements[index], valueTuple.Elements[index], readState, in walk);
+                }
+
+                return;
             }
 
-            return;
+            if (GetTupleElementSources(value, readState, walk.CaptureTupleSources, walk.Symbols, walk.Context.CancellationToken)
+                is { } tupleSources)
+            {
+                var count = Math.Min(targetTuple.Elements.Length, tupleSources.Length);
+                for (var index = 0; index < count; index++)
+                {
+                    var elementTarget = targetTuple.Elements[index] is IDeclarationExpressionOperation elementDecl
+                        ? elementDecl.Expression
+                        : targetTuple.Elements[index];
+                    if (!AssignTrackedTarget(elementTarget, tupleSources[index], in walk))
+                    {
+                        WalkOperation(elementTarget, in walk);
+                    }
+                }
+
+                return;
+            }
         }
 
-        var source = FindSource(value, walk.State, walk.Symbols, walk.Context.CancellationToken);
+        var source = FindSource(value, readState, walk.Symbols, walk.Context.CancellationToken);
         if (AssignTrackedTarget(target, source, in walk))
         {
             return;
@@ -717,6 +843,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         int closuresBefore,
         in WalkContext walk)
     {
+        if (walk.ActiveBlockClosures is not null
+            && walk.ActiveBlockClosures.TryGetValue(local, out var previousClosure))
+        {
+            previousClosure.OverwrittenInDefiningBlock = true;
+            walk.ActiveBlockClosures.Remove(local);
+        }
+
         if (walk.DeferredClosures is null
             || walk.DeferredClosures.Count != closuresBefore + 1
             || !IsDirectDelegateExpression(value))
@@ -724,7 +857,14 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return;
         }
 
-        walk.DeferredClosures[closuresBefore].AssignedLocal = local;
+        var closure = walk.DeferredClosures[closuresBefore];
+        closure.AssignedLocal = local;
+        if (walk.ActiveBlockClosures is null)
+        {
+            return;
+        }
+
+        walk.ActiveBlockClosures[local] = closure;
     }
 
     private static bool IsDirectDelegateExpression(IOperation operation)
@@ -1293,6 +1433,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         List<PendingDiagnostic>? pendingDiagnostics,
         Dictionary<object, QuantitySource>? blockTaint,
         List<DeferredClosure>? deferredClosures,
+        Dictionary<ILocalSymbol, DeferredClosure>? activeBlockClosures,
         LocalDelegateTracker? localDelegates,
         LocalFunctionTracker? localFunctions)
     {
@@ -1312,6 +1453,8 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         public List<DeferredClosure>? DeferredClosures { get; } = deferredClosures;
 
+        public Dictionary<ILocalSymbol, DeferredClosure>? ActiveBlockClosures { get; } = activeBlockClosures;
+
         public LocalDelegateTracker? LocalDelegates { get; } = localDelegates;
 
         public LocalFunctionTracker? LocalFunctions { get; } = localFunctions;
@@ -1324,9 +1467,16 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         private readonly Dictionary<ILocalSymbol, Dictionary<object, QuantitySource>> _invocationStates =
             new(SymbolEqualityComparer.Default);
 
+        public bool Changed { get; set; }
+
         public void MarkEscaped(ILocalSymbol local)
         {
-            _escaped.Add(local);
+            if (!_escaped.Add(local))
+            {
+                return;
+            }
+
+            Changed = true;
         }
 
         public bool IsEscaped(ILocalSymbol local)
@@ -1342,7 +1492,12 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 _invocationStates[local] = target;
             }
 
-            MergeSymbolEntries(target, state);
+            if (!MergeSymbolEntries(target, state))
+            {
+                return;
+            }
+
+            Changed = true;
         }
 
         public Dictionary<object, QuantitySource>? GetInvocationState(ILocalSymbol local)
@@ -1400,12 +1555,22 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         public ILocalSymbol? AssignedLocal { get; set; }
 
+        public bool OverwrittenInDefiningBlock { get; set; }
+
+        public Dictionary<object, QuantitySource>? DirectInvocationState { get; private set; }
+
         public int BlockOrdinal { get; set; } = -1;
 
         public void RecordSameBlockTaint(ISymbol symbol, in QuantitySource source)
         {
             SameBlockTaint ??= CreateState();
             MergeEntry(SameBlockTaint, symbol, source);
+        }
+
+        public void RecordDirectInvocation(Dictionary<object, QuantitySource> state)
+        {
+            DirectInvocationState ??= CreateState();
+            MergeSymbolEntries(DirectInvocationState, state);
         }
     }
 }

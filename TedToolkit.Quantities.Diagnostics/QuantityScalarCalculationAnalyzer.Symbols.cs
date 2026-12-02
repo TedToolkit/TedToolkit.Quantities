@@ -180,7 +180,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static bool RequiresBaseUnitForAlternative(string methodName)
     {
-        return methodName is "Floor" or "Ceiling" or "Round";
+        return methodName is "Floor" or "Ceiling" or "Round" or "Truncate";
     }
 
     private static bool PreservesQuantityDimension(IOperation operation)
@@ -190,6 +190,20 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 or "Lerp" or "Max" or "MaxMagnitude" or "MaxMagnitudeNumber" or "MaxNumber"
                 or "Min" or "MinMagnitude" or "MinMagnitudeNumber" or "MinNumber"
                 or "Round" or "Truncate";
+    }
+
+    private static bool PreservesBinaryQuantityDimension(
+        BinaryOperatorKind operatorKind,
+        bool leftTainted,
+        bool rightTainted)
+    {
+        return operatorKind switch
+        {
+            BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Remainder => true,
+            BinaryOperatorKind.Multiply => leftTainted != rightTainted,
+            BinaryOperatorKind.Divide => leftTainted && !rightTainted,
+            _ => false,
+        };
     }
 
     private static bool HasDirectQuantityMemberAlternative(

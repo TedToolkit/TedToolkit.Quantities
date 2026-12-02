@@ -13,28 +13,43 @@ namespace TedToolkit.Quantities.Diagnostics;
 
 public sealed partial class QuantityScalarCalculationAnalyzer
 {
-    private static QuantitySource? FindCalculationOperandSource(
+    private static QuantitySource? FindPreservedCalculationOperandSource(
         IOperation operation,
         Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return operation switch
+        switch (operation)
         {
-            IInvocationOperation invocation => FindBestArgumentSource(invocation, state, symbols, cancellationToken),
-            IBinaryOperation binary =>
-                FindSource(binary.LeftOperand, state, symbols, cancellationToken)
-                ?? FindSource(binary.RightOperand, state, symbols, cancellationToken),
-            ICompoundAssignmentOperation compound =>
-                FindSource(compound.Target, state, symbols, cancellationToken)
-                ?? FindSource(compound.Value, state, symbols, cancellationToken),
-            IUnaryOperation unary =>
-                FindSource(unary.Operand, state, symbols, cancellationToken),
-            IIncrementOrDecrementOperation increment =>
-                FindSource(increment.Target, state, symbols, cancellationToken),
-            _ => null,
-        };
+            case IInvocationOperation invocation:
+                return PreservesQuantityDimension(invocation)
+                    ? FindBestArgumentSource(invocation, state, symbols, cancellationToken)
+                    : null;
+
+            case IBinaryOperation binary:
+                var leftSource = FindSource(binary.LeftOperand, state, symbols, cancellationToken);
+                var rightSource = FindSource(binary.RightOperand, state, symbols, cancellationToken);
+                return PreservesBinaryQuantityDimension(binary.OperatorKind, leftSource is not null, rightSource is not null)
+                    ? leftSource ?? rightSource
+                    : null;
+
+            case ICompoundAssignmentOperation compound:
+                var targetSource = FindSource(compound.Target, state, symbols, cancellationToken);
+                var valueSource = FindSource(compound.Value, state, symbols, cancellationToken);
+                return PreservesBinaryQuantityDimension(compound.OperatorKind, targetSource is not null, valueSource is not null)
+                    ? targetSource ?? valueSource
+                    : null;
+
+            case IUnaryOperation unary:
+                return FindSource(unary.Operand, state, symbols, cancellationToken);
+
+            case IIncrementOrDecrementOperation increment:
+                return FindSource(increment.Target, state, symbols, cancellationToken);
+
+            default:
+                return null;
+        }
     }
 
     private static QuantitySource? FindBestArgumentSource(
@@ -84,12 +99,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         if (TryGetCalculationName(operation, symbols, out _))
         {
-            if (!PreservesQuantityDimension(operation))
-            {
-                return null;
-            }
-
-            var innerSource = FindCalculationOperandSource(operation, state, symbols, cancellationToken);
+            var innerSource = FindPreservedCalculationOperandSource(operation, state, symbols, cancellationToken);
             if (innerSource is null)
             {
                 return null;
@@ -134,14 +144,12 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     private static void ApplyPatternBinding(
         IPatternOperation pattern,
         IOperation value,
-        Dictionary<object, QuantitySource> state,
-        Dictionary<CaptureId, QuantitySource?[]> captureTupleSources,
-        WellKnownSymbols symbols,
-        CancellationToken cancellationToken)
+        in WalkContext walk)
     {
-        var source = FindSource(value, state, symbols, cancellationToken);
-        var tupleSources = GetTupleElementSources(value, state, captureTupleSources, symbols, cancellationToken);
-        ApplyPatternBindingFromSource(pattern, source, tupleSources, value.Type, state, symbols, cancellationToken);
+        var cancellationToken = walk.Context.CancellationToken;
+        var source = FindSource(value, walk.State, walk.Symbols, cancellationToken);
+        var tupleSources = GetTupleElementSources(value, walk.State, walk.CaptureTupleSources, walk.Symbols, cancellationToken);
+        ApplyPatternBindingFromSource(pattern, source, tupleSources, value.Type, in walk);
     }
 
     private static void ApplyPatternBindingFromSource(
@@ -149,15 +157,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         QuantitySource? source,
         QuantitySource?[]? tupleSources,
         ITypeSymbol? inputType,
-        Dictionary<object, QuantitySource> state,
-        WellKnownSymbols symbols,
-        CancellationToken cancellationToken)
+        in WalkContext walk)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        walk.Context.CancellationToken.ThrowIfCancellationRequested();
         switch (pattern)
         {
             case IDeclarationPatternOperation { DeclaredSymbol: ILocalSymbol declaredLocal, }:
-                SetState(state, declaredLocal, source);
+                SetSymbolState(declaredLocal, source, in walk);
                 break;
 
             case IBinaryPatternOperation binaryPattern:
@@ -166,23 +172,19 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                     source,
                     tupleSources,
                     inputType,
-                    state,
-                    symbols,
-                    cancellationToken);
+                    in walk);
                 ApplyPatternBindingFromSource(
                     binaryPattern.RightPattern,
                     source,
                     tupleSources,
                     inputType,
-                    state,
-                    symbols,
-                    cancellationToken);
+                    in walk);
                 break;
 
             case IRecursivePatternOperation recursivePattern:
                 if (recursivePattern.DeclaredSymbol is ILocalSymbol recursiveLocal)
                 {
-                    SetState(state, recursiveLocal, source);
+                    SetSymbolState(recursiveLocal, source, in walk);
                 }
 
                 if (tupleSources is not null && recursivePattern.DeconstructionSubpatterns.Length > 0)
@@ -196,9 +198,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                             tupleSources[index],
                             tupleSources: null,
                             subpattern.InputType,
-                            state,
-                            symbols,
-                            cancellationToken);
+                            in walk);
                     }
                 }
 
@@ -206,16 +206,14 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 foreach (var subpattern in recursivePattern.PropertySubpatterns)
                 {
                     var memberSource = subpattern.Member is IPropertyReferenceOperation propRef
-                        ? FindQuantityPropertySource(propRef.Instance?.Type ?? matchedType, propRef.Property, propRef.Type, symbols)
+                        ? FindQuantityPropertySource(propRef.Instance?.Type ?? matchedType, propRef.Property, propRef.Type, walk.Symbols)
                         : null;
                     ApplyPatternBindingFromSource(
                         subpattern.Pattern,
                         memberSource,
                         tupleSources: null,
                         subpattern.Member.Type,
-                        state,
-                        symbols,
-                        cancellationToken);
+                        in walk);
                 }
 
                 break;
