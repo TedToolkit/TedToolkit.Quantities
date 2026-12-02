@@ -93,6 +93,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, double raw) { raw = length.Metre; return raw + 1; }")]
     [Arguments("double M(Length length, double raw) { (raw, _) = (length.Metre, 1.0); return raw + 1; }")]
     [Arguments("double M(Length length) { double raw = 0; double Calc() => raw + 1; raw = length.Metre; return Calc(); }")]
+    [Arguments("double M<T>(T quantity, Length length) where T : struct, IQuantityValue<double> => Math.Max(quantity.Value, length.Metre);")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -112,6 +113,10 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("float M(Length length) => float.Sqrt((float)length.Metre);")]
     [Arguments("double M<T>(T quantity) where T : struct, IQuantityValue<double> => Math.Abs(quantity.Value);")]
     [Arguments("TValue M<T, TValue>(T quantity) where T : struct, IQuantityValue<TValue> where TValue : struct, INumber<TValue>, IConvertible => TValue.Abs(quantity.Value);")]
+    [Arguments("double M(PlaneAngle angle) => Math.Abs(Math.Sin(angle.Radian));")]
+    [Arguments("double M(PlaneAngle angle) => 2 * Math.Sin(angle.Radian);")]
+    [Arguments("double M(PlaneAngle angle) => 1.0 - Math.Cos(angle.Radian);")]
+    [Arguments("double M(Area area) => Math.Abs(Math.Sqrt(area.SquareMetre));")]
     public async Task Should_report_info_when_quantity_has_no_direct_alternative(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -129,6 +134,54 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     public async Task Should_still_report_inner_warning_inside_outer_info_calculation()
     {
         const string source = "using System; using TedToolkit.Quantities; class Sample { double M(Length length) => Math.Sqrt(length.Metre + 1); }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        await Assert.That(diagnostics.Count(
+            d => d.Id == QuantityScalarCalculationAnalyzer.UncoveredCalculationDiagnosticId
+                && d.Severity == DiagnosticSeverity.Info)).IsEqualTo(1);
+        await Assert.That(diagnostics.Count(
+            d => d.Id == QuantityScalarCalculationAnalyzer.DiagnosticId
+                && d.Severity == DiagnosticSeverity.Warning)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Should_propagate_taint_through_compound_assignment()
+    {
+        const string source = "using System; using TedToolkit.Quantities; class Sample { double M(Length length) { double total = 0; total += length.Metre; return Math.Sqrt(total); } }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        await Assert.That(diagnostics.Count(
+            d => d.Id == QuantityScalarCalculationAnalyzer.DiagnosticId
+                && d.Severity == DiagnosticSeverity.Warning)).IsEqualTo(1);
+        await Assert.That(diagnostics.Count(
+            d => d.Id == QuantityScalarCalculationAnalyzer.UncoveredCalculationDiagnosticId
+                && d.Severity == DiagnosticSeverity.Info)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Should_check_parameter_types_when_matching_quantity_alternative()
+    {
+        const string source = """
+            using System;
+            using TedToolkit.Quantities;
+
+            readonly struct CustomLength : IQuantityValue<double>
+            {
+                public double Value => 1;
+                public double Metre => 1;
+                public CustomLength Round(MidpointRounding mode = MidpointRounding.ToEven) => this;
+                public string ToString(string? format, IFormatProvider? formatProvider) => string.Empty;
+                public int CompareTo(object? obj) => 0;
+            }
+
+            class Sample
+            {
+                double Digits(CustomLength length) => Math.Round(length.Metre, 2);
+                double Mode(CustomLength length) => Math.Round(length.Metre, MidpointRounding.AwayFromZero);
+            }
+            """;
 
         var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
 
@@ -217,6 +270,9 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; if (flag && (raw = 5) > 0) { return raw + 1; } return 0; }")]
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; if (!flag || (raw = 5) > 0) { } else { return raw + 1; } return 0; }")]
     [Arguments("double M(Length length) { var raw = length.Metre; raw = 5; Func<double> f = () => raw + 1; return f(); }")]
+    [Arguments("double M(Length length, bool flag) { var raw = length.Metre; if (flag) { raw = 5; goto After; } return 0; After: return raw + 1; }")]
+    [Arguments("double M(Length length) { double raw = 0; double total = 0; for (var i = 0; i < 2; i++) { total += raw; raw = length.Metre; break; } return total; }")]
+    [Arguments("double M(Length length) { double raw = 0; double Calc() => raw + 1; var result = Calc(); raw = length.Metre; return result; }")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";

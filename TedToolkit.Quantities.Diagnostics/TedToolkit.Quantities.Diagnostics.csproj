@@ -9,7 +9,7 @@
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <NoWarn>$(NoWarn);NU5128</NoWarn>
     <Title>Quantities Diagnostics</Title>
-    <Description>Lightweight Roslyn diagnostic analyzer for TedToolkit.Quantities (TTQ0001).</Description>
+    <Description>Lightweight Roslyn diagnostic analyzer for TedToolkit.Quantities (TTQ0001, TTQ0002).</Description>
     <PackageTags>analyzers;roslyn;quantities;diagnostics</PackageTags>
   </PropertyGroup>
 

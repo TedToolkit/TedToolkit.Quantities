@@ -81,14 +81,11 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static ITypeSymbol? UnwrapNullable(ITypeSymbol? type)
     {
-        if (type is INamedTypeSymbol nullable
+        return type is INamedTypeSymbol nullable
             && nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-            && nullable.TypeArguments.Length == 1)
-        {
-            return nullable.TypeArguments[0];
-        }
-
-        return type;
+            && nullable.TypeArguments.Length == 1
+            ? nullable.TypeArguments[0]
+            : type;
     }
 
     private static bool IsNullableValueType(ITypeSymbol? type)
@@ -96,12 +93,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return type is INamedTypeSymbol nullable
             && nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
             && nullable.TypeArguments.Length == 1;
-    }
-
-    private static bool IsNonNullableValueType(ITypeSymbol? type)
-    {
-        return type?.IsValueType == true
-            && type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T;
     }
 
     private static bool IsTransparentValueNode(IOperation operation, WellKnownSymbols symbols)
@@ -139,38 +130,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
         }
 
-        if (operation is IBinaryOperation binary
-            && IsNumeric(binary.Type, symbols)
-            && IsNumericOperatorMethod(binary.OperatorMethod, symbols)
-            && binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
-                or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder)
-        {
-            name = "an arithmetic operation";
-            return true;
-        }
-
-        if (operation is ICompoundAssignmentOperation compound
-            && IsNumeric(compound.Type, symbols)
-            && IsNumericOperatorMethod(compound.OperatorMethod, symbols)
-            && compound.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
-                or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder)
-        {
-            name = "an arithmetic operation";
-            return true;
-        }
-
-        if (operation is IUnaryOperation unary
-            && IsNumeric(unary.Type, symbols)
-            && IsNumericOperatorMethod(unary.OperatorMethod, symbols)
-            && unary.OperatorKind is UnaryOperatorKind.Plus or UnaryOperatorKind.Minus)
-        {
-            name = "an arithmetic operation";
-            return true;
-        }
-
-        if (operation is IIncrementOrDecrementOperation increment
-            && IsNumeric(increment.Type, symbols)
-            && IsNumericOperatorMethod(increment.OperatorMethod, symbols))
+        if (IsNumericArithmetic(operation, symbols))
         {
             name = "an arithmetic operation";
             return true;
@@ -180,51 +140,40 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return false;
     }
 
-    private static bool HasQuantityAlternative(IOperation operation, ITypeSymbol quantityType)
+    private static bool IsNumericArithmetic(IOperation operation, WellKnownSymbols symbols)
+    {
+        return operation switch
+        {
+            IBinaryOperation binary
+                when binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract
+                    or BinaryOperatorKind.Multiply or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder =>
+                IsNumeric(binary.Type, symbols) && IsNumericOperatorMethod(binary.OperatorMethod, symbols),
+
+            ICompoundAssignmentOperation compound
+                when compound.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract
+                    or BinaryOperatorKind.Multiply or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder =>
+                IsNumeric(compound.Type, symbols) && IsNumericOperatorMethod(compound.OperatorMethod, symbols),
+
+            IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.Minus, } unary =>
+                IsNumeric(unary.Type, symbols) && IsNumericOperatorMethod(unary.OperatorMethod, symbols),
+
+            IIncrementOrDecrementOperation increment =>
+                IsNumeric(increment.Type, symbols) && IsNumericOperatorMethod(increment.OperatorMethod, symbols),
+
+            _ => false,
+        };
+    }
+
+    private static bool HasQuantityAlternative(IOperation operation, ITypeSymbol quantityType, WellKnownSymbols symbols)
     {
         if (operation is not IInvocationOperation invocation)
         {
             return true;
         }
 
-        return HasQuantityMemberAlternative(
-            quantityType,
-            invocation.TargetMethod.Name,
-            invocation.Arguments.Length);
-    }
-
-    private static bool HasQuantityMemberAlternative(
-        ITypeSymbol quantityType,
-        string methodName,
-        int argumentCount)
-    {
-        var unwrapped = UnwrapNullable(quantityType);
-        if (unwrapped is null)
+        foreach (var candidate in EnumerateCandidateTypes(quantityType))
         {
-            return false;
-        }
-
-        if (HasDirectQuantityMemberAlternative(unwrapped, methodName, argumentCount))
-        {
-            return true;
-        }
-
-        foreach (var iface in unwrapped.AllInterfaces)
-        {
-            if (HasDirectQuantityMemberAlternative(iface, methodName, argumentCount))
-            {
-                return true;
-            }
-        }
-
-        if (unwrapped is not ITypeParameterSymbol typeParameter)
-        {
-            return false;
-        }
-
-        foreach (var constraint in typeParameter.ConstraintTypes)
-        {
-            if (HasQuantityMemberAlternative(constraint, methodName, argumentCount))
+            if (HasDirectQuantityMemberAlternative(candidate, invocation, symbols))
             {
                 return true;
             }
@@ -235,9 +184,12 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
     private static bool HasDirectQuantityMemberAlternative(
         ITypeSymbol type,
-        string methodName,
-        int argumentCount)
+        IInvocationOperation invocation,
+        WellKnownSymbols symbols)
     {
+        var methodName = invocation.TargetMethod.Name;
+        var arguments = invocation.Arguments;
+
         foreach (var member in type.GetMembers(methodName))
         {
             if (member.DeclaredAccessibility != Accessibility.Public)
@@ -246,33 +198,14 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             }
 
             if (methodName == "Sign"
-                && argumentCount == 1
+                && arguments.Length == 1
                 && member is IPropertySymbol { IsStatic: false, GetMethod.DeclaredAccessibility: Accessibility.Public, })
             {
                 return true;
             }
 
-            if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, } method)
-            {
-                continue;
-            }
-
-            var expectedParameters = method.IsStatic ? argumentCount : argumentCount - 1;
-            if (expectedParameters < 0 || expectedParameters > method.Parameters.Length)
-            {
-                continue;
-            }
-
-            var requiredParameters = 0;
-            foreach (var parameter in method.Parameters)
-            {
-                if (!parameter.IsOptional && !parameter.IsParams)
-                {
-                    requiredParameters++;
-                }
-            }
-
-            if (expectedParameters >= requiredParameters)
+            if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary, } method
+                && MatchesMethodAlternative(method, arguments, symbols))
             {
                 return true;
             }
@@ -281,37 +214,63 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return false;
     }
 
-    private static ITypeSymbol? GetQuantityType(ITypeSymbol? type, WellKnownSymbols symbols)
+    private static bool MatchesMethodAlternative(
+        IMethodSymbol method,
+        in System.Collections.Immutable.ImmutableArray<IArgumentOperation> arguments,
+        WellKnownSymbols symbols)
     {
-        type = UnwrapNullable(type);
-        if (type is null)
+        var argOffset = method.IsStatic ? 0 : 1;
+        var expectedParameters = arguments.Length - argOffset;
+        if (expectedParameters < 0 || expectedParameters > method.Parameters.Length)
         {
-            return null;
+            return false;
         }
 
-        if (SymbolEqualityComparer.Default.Equals(type, symbols.QuantityInterface))
+        var requiredParameters = 0;
+        foreach (var parameter in method.Parameters)
         {
-            return type;
-        }
-
-        foreach (var candidate in type.AllInterfaces)
-        {
-            if (SymbolEqualityComparer.Default.Equals(candidate, symbols.QuantityInterface))
+            if (!parameter.IsOptional && !parameter.IsParams)
             {
-                return type;
+                requiredParameters++;
             }
         }
 
-        if (type is not ITypeParameterSymbol typeParameter)
+        if (expectedParameters < requiredParameters)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < expectedParameters; index++)
+        {
+            var parameterType = UnwrapNullable(method.Parameters[index].Type);
+            var argumentType = UnwrapNullable(arguments[index + argOffset].Value.Type);
+            if (GetQuantityType(parameterType, symbols) is not null)
+            {
+                continue;
+            }
+
+            if (!SymbolEqualityComparer.Default.Equals(parameterType, argumentType))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static ITypeSymbol? GetQuantityType(ITypeSymbol? type, WellKnownSymbols symbols)
+    {
+        var unwrapped = UnwrapNullable(type);
+        if (unwrapped is null)
         {
             return null;
         }
 
-        foreach (var constraint in typeParameter.ConstraintTypes)
+        foreach (var candidate in EnumerateCandidateTypes(unwrapped))
         {
-            if (GetQuantityType(constraint, symbols) is not null)
+            if (SymbolEqualityComparer.Default.Equals(candidate, symbols.QuantityInterface))
             {
-                return typeParameter;
+                return unwrapped;
             }
         }
 
@@ -325,33 +284,12 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return null;
         }
 
-        if (quantityType is INamedTypeSymbol named
-            && named.IsGenericType
-            && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, symbols.QuantityValueInterface))
+        foreach (var candidate in EnumerateCandidateTypes(quantityType))
         {
-            return named.TypeArguments[0];
-        }
-
-        foreach (var candidate in quantityType.AllInterfaces)
-        {
-            if (candidate.IsGenericType
-                && SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, symbols.QuantityValueInterface))
+            if (candidate is INamedTypeSymbol { IsGenericType: true, } named
+                && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, symbols.QuantityValueInterface))
             {
-                return candidate.TypeArguments[0];
-            }
-        }
-
-        if (quantityType is not ITypeParameterSymbol typeParameter)
-        {
-            return null;
-        }
-
-        foreach (var constraint in typeParameter.ConstraintTypes)
-        {
-            var valueType = GetQuantityValueType(constraint, symbols);
-            if (valueType is not null)
-            {
-                return valueType;
+                return named.TypeArguments[0];
             }
         }
 
@@ -371,11 +309,19 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return true;
         }
 
-        return containingType is not null
-            && containingType.TypeKind == TypeKind.Interface
-            && containingType.ContainingNamespace?.Name == "Numerics"
-            && containingType.ContainingNamespace.ContainingNamespace?.Name == "System"
-            && containingType.ContainingNamespace.ContainingNamespace.ContainingNamespace?.IsGlobalNamespace == true;
+        return containingType is
+        {
+            TypeKind: TypeKind.Interface,
+            ContainingNamespace:
+            {
+                Name: "Numerics",
+                ContainingNamespace:
+                {
+                    Name: "System",
+                    ContainingNamespace.IsGlobalNamespace: true,
+                },
+            },
+        };
     }
 
     private static bool IsNumeric(ITypeSymbol? type, WellKnownSymbols symbols)
@@ -386,10 +332,11 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return false;
         }
 
-        if (type.SpecialType is SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or
-            SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or
-            SpecialType.System_UInt64 or SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal or
-            SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+        if (type.SpecialType is SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16
+            or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32
+            or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Single
+            or SpecialType.System_Double or SpecialType.System_Decimal or SpecialType.System_IntPtr
+            or SpecialType.System_UIntPtr)
         {
             return true;
         }
@@ -411,36 +358,44 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return false;
         }
 
-        if (type is INamedTypeSymbol named
-            && named.IsGenericType
-            && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, symbols.NumberBaseInterface))
+        foreach (var candidate in EnumerateCandidateTypes(type))
         {
-            return true;
-        }
-
-        foreach (var candidate in type.AllInterfaces)
-        {
-            if (candidate.IsGenericType
-                && SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, symbols.NumberBaseInterface))
-            {
-                return true;
-            }
-        }
-
-        if (type is not ITypeParameterSymbol typeParameter)
-        {
-            return false;
-        }
-
-        foreach (var constraint in typeParameter.ConstraintTypes)
-        {
-            if (IsNumberBaseType(constraint, symbols))
+            if (candidate is INamedTypeSymbol { IsGenericType: true, } named
+                && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, symbols.NumberBaseInterface))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static IEnumerable<ITypeSymbol> EnumerateCandidateTypes(ITypeSymbol? type)
+    {
+        var unwrapped = UnwrapNullable(type);
+        if (unwrapped is null)
+        {
+            yield break;
+        }
+
+        yield return unwrapped;
+        foreach (var iface in unwrapped.AllInterfaces)
+        {
+            yield return iface;
+        }
+
+        if (unwrapped is not ITypeParameterSymbol typeParameter)
+        {
+            yield break;
+        }
+
+        foreach (var constraint in typeParameter.ConstraintTypes)
+        {
+            foreach (var nested in EnumerateCandidateTypes(constraint))
+            {
+                yield return nested;
+            }
+        }
     }
 
     private sealed class WellKnownSymbols(
