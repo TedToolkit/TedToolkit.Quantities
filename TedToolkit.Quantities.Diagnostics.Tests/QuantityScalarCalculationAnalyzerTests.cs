@@ -97,6 +97,12 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) { double raw = 0; Func<double> f = () => raw + 1; raw = length.Metre; return f(); }")]
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; while (true) { try { if (flag) break; } finally { if (flag) { } } } return raw + 1; }")]
     [Arguments("double M<T>(T quantity, Length length) where T : struct, IQuantityValue<double> => Math.Max(quantity.Value, length.Metre);")]
+    [Arguments("double M(Length length) { double raw = 0; double Calc() => raw + 1; Func<double> f = Calc; raw = length.Metre; return f(); }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; double Calc() => raw + 1; Func<double> f = () => Calc(); return f(); }")]
+    [Arguments("double M(Length length) { double raw = 0; Func<double>? f = null; try { f = () => raw + 1; throw new InvalidOperationException(); } catch { raw = length.Metre; } return f(); }")]
+    [Arguments("double M(Length length) { double raw = 0; Func<double>? f = null; try { } finally { f = () => raw + 1; } raw = length.Metre; return f(); }")]
+    [Arguments("double M(Length length) { double raw = 0; try { } finally { raw = length.Metre; } return raw + 1; }")]
+    [Arguments("double M<T>(T quantity, Length length, bool flag) where T : struct, IQuantityValue<double> { double raw = flag ? quantity.Value : length.Metre; return Math.Abs(raw); }")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";

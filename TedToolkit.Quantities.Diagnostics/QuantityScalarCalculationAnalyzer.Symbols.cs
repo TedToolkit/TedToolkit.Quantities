@@ -98,8 +98,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
     private static bool IsTransparentValueNode(IOperation operation, WellKnownSymbols symbols)
     {
         return operation is IParenthesizedOperation
-            or ICoalesceOperation
-            or IConditionalAccessOperation
             or IArgumentOperation
             || (operation is IConversionOperation conversion && IsNumeric(conversion.Type, symbols));
     }

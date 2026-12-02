@@ -114,19 +114,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 FindSource(parenthesized.Operand, state, symbols, cancellationToken),
             ISimpleAssignmentOperation assignment =>
                 FindSource(assignment.Value, state, symbols, cancellationToken),
-            ICoalesceAssignmentOperation coalesceAssignment =>
-                FindSource(coalesceAssignment.Target, state, symbols, cancellationToken)
-                ?? FindSource(coalesceAssignment.Value, state, symbols, cancellationToken),
-            ICoalesceOperation coalesce =>
-                FindSource(coalesce.Value, state, symbols, cancellationToken)
-                ?? FindSource(coalesce.WhenNull, state, symbols, cancellationToken),
-            IConditionalAccessOperation conditionalAccess =>
-                FindSource(conditionalAccess.WhenNotNull, state, symbols, cancellationToken),
-            IConditionalOperation conditional =>
-                FindSource(conditional.WhenTrue, state, symbols, cancellationToken)
-                ?? (conditional.WhenFalse is not null
-                    ? FindSource(conditional.WhenFalse, state, symbols, cancellationToken)
-                    : null),
             _ => null,
         };
     }
