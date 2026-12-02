@@ -40,11 +40,19 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("float M(Length length) => float.Sqrt((float)length.Metre);")]
     [Arguments("double M(Length? length) => (length?.Metre + 1) ?? 0;")]
     [Arguments("double M<T>(T quantity) where T : struct, IQuantityValue<double> => Math.Abs(quantity.Value);")]
+    [Arguments("TValue M<T, TValue>(T quantity) where T : struct, IQuantityValue<TValue> where TValue : struct, INumber<TValue>, IConvertible => quantity.Value + TValue.One;")]
+    [Arguments("TValue M<T, TValue>(T quantity) where T : struct, IQuantityValue<TValue> where TValue : struct, INumber<TValue>, IConvertible => TValue.Abs(quantity.Value);")]
+    [Arguments("Half M(Length length) => (Half)length.Metre + Half.One;")]
+    [Arguments("Int128 M(Length length) => (Int128)length.Metre + Int128.One;")]
+    [Arguments("nint M(Length length) => (nint)length.Metre + 1;")]
     [Arguments("double M(Length length, bool flag) { double raw = 0; if (flag) { raw = length.Metre; } return raw + 1; }")]
+    [Arguments("double M(Length length, int mode) { var raw = length.Metre; switch (mode) { case 0: raw = 5; return raw; case 1: return raw + 1; default: return 0; } }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; try { raw = 5; throw new InvalidOperationException(); } catch { return raw + 1; } }")]
+    [Arguments("double M(Length length) { double raw = 0; double total = 0; for (var i = 0; i < 2; i++) { total += raw; raw = length.Metre; } return total; }")]
     [Arguments("double M(Length length) => Math.Abs(CountItems(() => length.Metre + 1)); static double CountItems(Func<double> f) => f();")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
-        var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
+        var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
 
         var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
 
@@ -101,9 +109,12 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("int M(Length length) => length.Metre.ToString().Length + 1;")]
     [Arguments("double M(Length length, Length other) => (Length.FromMetre(length.Metre) / other) + 1;")]
     [Arguments("bool M(Length length) => double.IsNaN(length.Metre);")]
+    [Arguments("double M(Length length, bool flag) { double raw = 0; if (flag) { raw = length.Metre; return raw; } return raw + 1; }")]
+    [Arguments("double M(Length length, int mode) { var raw = length.Metre; switch (mode) { case 0: raw = 5; break; default: raw = 6; break; } return raw + 1; }")]
+    [Arguments("int M(Length length) { var raw = (int)length.Metre; _ = Math.DivRem(10, 3, out raw); return raw + 1; }")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
-        var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
+        var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
 
         var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
 
@@ -146,7 +157,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
 
         var compilation = CSharpCompilation.Create(
             "AnalyzerTest",
-            ImmutableArray.Create(CSharpSyntaxTree.ParseText(source)),
+            ImmutableArray.Create(CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview))),
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 

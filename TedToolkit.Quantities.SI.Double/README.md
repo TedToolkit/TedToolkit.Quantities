@@ -44,6 +44,23 @@ When adapting an API that stores millimetres, pass the value through `Length.Fro
 To migrate from source-generated quantities, replace the direct `TedToolkit.Quantities` package
 reference with `TedToolkit.Quantities.SI.Double` and remove the assembly-level `Quantities<T>` declaration.
 
+## Diagnostics
+
+`TedToolkit.Quantities.SI.Double` ships with the lightweight Roslyn diagnostic analyzer (`TedToolkit.Quantities.Diagnostics.dll`).
+
+| Rule ID | Default Severity | Description |
+|---|---|---|
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` (via unit properties, `.Value`, `.As(...)`, numeric casts, or local variable aliases). |
+
+To escalate `TTQ0001` to a build error, add the following to `.editorconfig`:
+
+```ini
+[*.cs]
+dotnet_diagnostic.TTQ0001.severity = error
+```
+
+At intentional dimensional or display-rounding boundaries (for example, `Math.Round(length.Millimetre, 2)`), suppress `TTQ0001` locally with `#pragma warning disable TTQ0001`.
+
 ## Quantity conversions
 
 The SI package defines a conversion for each ordered pair of distinct exposed types with
