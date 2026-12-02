@@ -5,8 +5,6 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using System.Collections.Immutable;
-
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -15,9 +13,9 @@ namespace TedToolkit.Quantities.Diagnostics;
 
 public sealed partial class QuantityScalarCalculationAnalyzer
 {
-    private static ITypeSymbol? FindCalculationOperandSource(
+    private static QuantitySource? FindCalculationOperandSource(
         IOperation operation,
-        Dictionary<object, ITypeSymbol> state,
+        Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
@@ -26,35 +24,26 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         {
             IInvocationOperation invocation => FindBestArgumentSource(invocation, state, symbols, cancellationToken),
             IBinaryOperation binary =>
-                FindSource(binary.LeftOperand, state, symbols, includeCalculations: true, cancellationToken)
-                ?? FindSource(binary.RightOperand, state, symbols, includeCalculations: true, cancellationToken),
+                FindSource(binary.LeftOperand, state, symbols, cancellationToken)
+                ?? FindSource(binary.RightOperand, state, symbols, cancellationToken),
             ICompoundAssignmentOperation compound =>
-                FindSource(compound.Target, state, symbols, includeCalculations: true, cancellationToken)
-                ?? FindSource(compound.Value, state, symbols, includeCalculations: true, cancellationToken),
+                FindSource(compound.Target, state, symbols, cancellationToken)
+                ?? FindSource(compound.Value, state, symbols, cancellationToken),
             IUnaryOperation unary =>
-                FindSource(unary.Operand, state, symbols, includeCalculations: true, cancellationToken),
+                FindSource(unary.Operand, state, symbols, cancellationToken),
             IIncrementOrDecrementOperation increment =>
-                FindSource(increment.Target, state, symbols, includeCalculations: true, cancellationToken),
+                FindSource(increment.Target, state, symbols, cancellationToken),
             _ => null,
         };
     }
 
-    private static ITypeSymbol? FindValueSource(
-        IOperation operation,
-        Dictionary<object, ITypeSymbol> state,
-        WellKnownSymbols symbols,
-        CancellationToken cancellationToken)
-    {
-        return FindSource(operation, state, symbols, includeCalculations: false, cancellationToken);
-    }
-
-    private static ITypeSymbol? FindBestArgumentSource(
+    private static QuantitySource? FindBestArgumentSource(
         IInvocationOperation invocation,
-        Dictionary<object, ITypeSymbol> state,
+        Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
-        ITypeSymbol? fallback = null;
+        QuantitySource? fallback = null;
         foreach (var argument in invocation.Arguments)
         {
             if (argument.Parameter?.RefKind == RefKind.Out)
@@ -62,13 +51,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 continue;
             }
 
-            var source = FindSource(argument.Value, state, symbols, includeCalculations: true, cancellationToken);
+            var source = FindSource(argument.Value, state, symbols, cancellationToken);
             if (source is null)
             {
                 continue;
             }
 
-            if (HasQuantityAlternative(invocation, source, symbols))
+            if (HasQuantityAlternative(invocation, source.Value, symbols))
             {
                 return source;
             }
@@ -79,11 +68,10 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         return fallback;
     }
 
-    private static ITypeSymbol? FindSource(
+    private static QuantitySource? FindSource(
         IOperation operation,
-        Dictionary<object, ITypeSymbol> state,
+        Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
-        bool includeCalculations,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -94,87 +82,71 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             return direct;
         }
 
-        if (includeCalculations && TryGetCalculationName(operation, symbols, out _))
+        if (TryGetCalculationName(operation, symbols, out _))
         {
             var innerSource = FindCalculationOperandSource(operation, state, symbols, cancellationToken);
-            return innerSource is not null && HasQuantityAlternative(operation, innerSource, symbols)
+            return innerSource is not null && HasQuantityAlternative(operation, innerSource.Value, symbols)
                 ? innerSource
                 : null;
         }
 
-        switch (operation)
+        return operation switch
         {
-            case ILocalReferenceOperation local when state.TryGetValue(local.Local, out var source):
-                return source;
-
-            case IParameterReferenceOperation parameter when state.TryGetValue(parameter.Parameter, out var source):
-                return source;
-
-            case IFlowCaptureReferenceOperation capture when state.TryGetValue(capture.Id, out var source):
-                return source;
-
-            case IPropertyReferenceOperation property
+            ILocalReferenceOperation local when state.TryGetValue(local.Local, out var source) => source,
+            IParameterReferenceOperation parameter when state.TryGetValue(parameter.Parameter, out var source) => source,
+            IFlowCaptureReferenceOperation capture when state.TryGetValue(capture.Id, out var source) => source,
+            IPropertyReferenceOperation property
                 when property.Property.Name == "Value"
                     && property.Instance is not null
-                    && IsNullableValueType(property.Instance.Type):
-                return FindSource(property.Instance, state, symbols, includeCalculations, cancellationToken);
-
-            case IInvocationOperation invocation
+                    && IsNullableValueType(property.Instance.Type) =>
+                FindSource(property.Instance, state, symbols, cancellationToken),
+            IInvocationOperation invocation
                 when invocation.TargetMethod.Name == "GetValueOrDefault"
                     && invocation.Instance is not null
-                    && IsNullableValueType(invocation.Instance.Type):
-                return FindSource(invocation.Instance, state, symbols, includeCalculations, cancellationToken)
-                    ?? (invocation.Arguments.Length == 1
-                        ? FindSource(invocation.Arguments[0].Value, state, symbols, includeCalculations, cancellationToken)
-                        : null);
-
-            case IConversionOperation conversion when IsNumeric(conversion.Type, symbols):
-                return FindSource(conversion.Operand, state, symbols, includeCalculations, cancellationToken);
-
-            case IParenthesizedOperation parenthesized:
-                return FindSource(parenthesized.Operand, state, symbols, includeCalculations, cancellationToken);
-
-            case ISimpleAssignmentOperation assignment:
-                return FindSource(assignment.Value, state, symbols, includeCalculations, cancellationToken);
-
-            case ICoalesceAssignmentOperation coalesceAssignment:
-                return FindSource(coalesceAssignment.Target, state, symbols, includeCalculations, cancellationToken)
-                    ?? FindSource(coalesceAssignment.Value, state, symbols, includeCalculations, cancellationToken);
-
-            case ICoalesceOperation coalesce:
-                return FindSource(coalesce.Value, state, symbols, includeCalculations, cancellationToken)
-                    ?? FindSource(coalesce.WhenNull, state, symbols, includeCalculations, cancellationToken);
-
-            case IConditionalAccessOperation conditionalAccess:
-                return FindSource(conditionalAccess.WhenNotNull, state, symbols, includeCalculations, cancellationToken);
-
-            case IConditionalOperation conditional:
-                return FindSource(conditional.WhenTrue, state, symbols, includeCalculations, cancellationToken)
-                    ?? (conditional.WhenFalse is not null
-                        ? FindSource(conditional.WhenFalse, state, symbols, includeCalculations, cancellationToken)
-                        : null);
-
-            default:
-                return null;
-        }
+                    && IsNullableValueType(invocation.Instance.Type) =>
+                FindSource(invocation.Instance, state, symbols, cancellationToken)
+                ?? (invocation.Arguments.Length == 1
+                    ? FindSource(invocation.Arguments[0].Value, state, symbols, cancellationToken)
+                    : null),
+            IConversionOperation conversion when IsNumeric(conversion.Type, symbols) =>
+                FindSource(conversion.Operand, state, symbols, cancellationToken),
+            IParenthesizedOperation parenthesized =>
+                FindSource(parenthesized.Operand, state, symbols, cancellationToken),
+            ISimpleAssignmentOperation assignment =>
+                FindSource(assignment.Value, state, symbols, cancellationToken),
+            ICoalesceAssignmentOperation coalesceAssignment =>
+                FindSource(coalesceAssignment.Target, state, symbols, cancellationToken)
+                ?? FindSource(coalesceAssignment.Value, state, symbols, cancellationToken),
+            ICoalesceOperation coalesce =>
+                FindSource(coalesce.Value, state, symbols, cancellationToken)
+                ?? FindSource(coalesce.WhenNull, state, symbols, cancellationToken),
+            IConditionalAccessOperation conditionalAccess =>
+                FindSource(conditionalAccess.WhenNotNull, state, symbols, cancellationToken),
+            IConditionalOperation conditional =>
+                FindSource(conditional.WhenTrue, state, symbols, cancellationToken)
+                ?? (conditional.WhenFalse is not null
+                    ? FindSource(conditional.WhenFalse, state, symbols, cancellationToken)
+                    : null),
+            _ => null,
+        };
     }
 
     private static void ApplyPatternBinding(
         IPatternOperation pattern,
         IOperation value,
-        Dictionary<object, ITypeSymbol> state,
+        Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
-        var source = FindValueSource(value, state, symbols, cancellationToken);
+        var source = FindSource(value, state, symbols, cancellationToken);
         ApplyPatternBindingFromSource(pattern, source, value.Type, state, symbols, cancellationToken);
     }
 
     private static void ApplyPatternBindingFromSource(
         IPatternOperation pattern,
-        ITypeSymbol? source,
+        QuantitySource? source,
         ITypeSymbol? inputType,
-        Dictionary<object, ITypeSymbol> state,
+        Dictionary<object, QuantitySource> state,
         WellKnownSymbols symbols,
         CancellationToken cancellationToken)
     {
@@ -268,21 +240,25 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         };
     }
 
-    private static ITypeSymbol? FindDirectSource(IOperation operation, WellKnownSymbols symbols)
+    private static QuantitySource? FindDirectSource(IOperation operation, WellKnownSymbols symbols)
     {
         return operation switch
         {
             IPropertyReferenceOperation property =>
                 FindQuantityPropertySource(property.Instance?.Type, property.Property, property.Type, symbols),
             IInvocationOperation { TargetMethod.Name: "As", } invocation when IsNumeric(invocation.Type, symbols) =>
-                GetQuantityType(invocation.Instance?.Type, symbols),
+                GetQuantityType(invocation.Instance?.Type, symbols) is { } asType
+                    ? new QuantitySource(asType, isBaseValue: false)
+                    : null,
             IConversionOperation conversion when IsNumeric(conversion.Type, symbols) =>
-                GetQuantityType(conversion.Operand.Type, symbols),
+                GetQuantityType(conversion.Operand.Type, symbols) is { } convType
+                    ? new QuantitySource(convType, isBaseValue: true)
+                    : null,
             _ => null,
         };
     }
 
-    private static ITypeSymbol? FindQuantityPropertySource(
+    private static QuantitySource? FindQuantityPropertySource(
         ITypeSymbol? instanceType,
         IPropertySymbol property,
         ITypeSymbol? propertyType,
@@ -301,13 +277,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         if (property.Name == "Value")
         {
-            return quantityType;
+            return new QuantitySource(quantityType, isBaseValue: true);
         }
 
         var valueType = GetQuantityValueType(quantityType, symbols);
         return valueType is null
             || SymbolEqualityComparer.Default.Equals(UnwrapNullable(propertyType), UnwrapNullable(valueType))
-            ? quantityType
+            ? new QuantitySource(quantityType, isBaseValue: false)
             : null;
     }
 }

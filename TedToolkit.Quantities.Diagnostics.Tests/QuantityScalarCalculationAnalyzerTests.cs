@@ -21,9 +21,10 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length a, Length b) => Math.Min(a.Metre, b.Metre);")]
     [Arguments("double M(Length a, Length b) => Math.Max(a.Metre, b.Metre);")]
     [Arguments("double M(Length length) => Math.Clamp(length.Metre, 0, 10);")]
-    [Arguments("double M(Length length) => Math.Floor(length.Metre);")]
-    [Arguments("double M(Length length) => Math.Ceiling(length.Metre);")]
-    [Arguments("double M(Length length) => Math.Round(length.Metre);")]
+    [Arguments("double M(Length length) => Math.Floor(length.Value);")]
+    [Arguments("double M(Length length) => Math.Ceiling(length.Value);")]
+    [Arguments("double M(Length length) => Math.Round(length.Value);")]
+    [Arguments("double M(Length length) => Math.Round((double)length);")]
     [Arguments("int M(Length length) => Math.Sign(length.Metre);")]
     [Arguments("double M(Length length) => length.Metre + 1;")]
     [Arguments("double M(Length length) => -length.Metre;")]
@@ -93,6 +94,8 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, double raw) { raw = length.Metre; return raw + 1; }")]
     [Arguments("double M(Length length, double raw) { (raw, _) = (length.Metre, 1.0); return raw + 1; }")]
     [Arguments("double M(Length length) { double raw = 0; double Calc() => raw + 1; raw = length.Metre; return Calc(); }")]
+    [Arguments("double M(Length length) { double raw = 0; Func<double> f = () => raw + 1; raw = length.Metre; return f(); }")]
+    [Arguments("double M(Length length, bool flag) { var raw = length.Metre; while (true) { try { if (flag) break; } finally { if (flag) { } } } return raw + 1; }")]
     [Arguments("double M<T>(T quantity, Length length) where T : struct, IQuantityValue<double> => Math.Max(quantity.Value, length.Metre);")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
@@ -109,6 +112,10 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Area area) => Math.Sqrt(area.SquareMetre);")]
     [Arguments("double M(PlaneAngle angle) => Math.Sin(angle.Radian);")]
     [Arguments("double M(PlaneAngle angle) => Math.Cos(angle.Radian);")]
+    [Arguments("double M(Length length) => Math.Floor(length.Millimetre);")]
+    [Arguments("double M(Length length) => Math.Ceiling(length.Millimetre);")]
+    [Arguments("double M(Length length) => Math.Round(length.Millimetre);")]
+    [Arguments("double M(Length length) => Math.Round(length.Metre);")]
     [Arguments("double M(Length length) => Math.Round(length.Millimetre, 2);")]
     [Arguments("float M(Length length) => float.Sqrt((float)length.Metre);")]
     [Arguments("double M<T>(T quantity) where T : struct, IQuantityValue<double> => Math.Abs(quantity.Value);")]
@@ -146,9 +153,11 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     }
 
     [Test]
-    public async Task Should_propagate_taint_through_compound_assignment()
+    [Arguments("double M(Length length) { double total = 0; total += length.Metre; return Math.Sqrt(total); }")]
+    [Arguments("double M(Length length) { double total = 0; total = total + length.Metre; return Math.Sqrt(total); }")]
+    public async Task Should_propagate_taint_through_arithmetic_assignment(string member)
     {
-        const string source = "using System; using TedToolkit.Quantities; class Sample { double M(Length length) { double total = 0; total += length.Metre; return Math.Sqrt(total); } }";
+        var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
 
         var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
 
@@ -178,8 +187,8 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
 
             class Sample
             {
-                double Digits(CustomLength length) => Math.Round(length.Metre, 2);
-                double Mode(CustomLength length) => Math.Round(length.Metre, MidpointRounding.AwayFromZero);
+                double Digits(CustomLength length) => Math.Round(length.Value, 2);
+                double Mode(CustomLength length) => Math.Round(length.Value, MidpointRounding.AwayFromZero);
             }
             """;
 
@@ -273,6 +282,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; if (flag) { raw = 5; goto After; } return 0; After: return raw + 1; }")]
     [Arguments("double M(Length length) { double raw = 0; double total = 0; for (var i = 0; i < 2; i++) { total += raw; raw = length.Metre; break; } return total; }")]
     [Arguments("double M(Length length) { double raw = 0; double Calc() => raw + 1; var result = Calc(); raw = length.Metre; return result; }")]
+    [Arguments("double M(Length length, bool flag) { double raw = 5; if (flag) { Func<double> f = () => raw + 1; return f(); } else { raw = length.Metre; return raw; } }")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";

@@ -164,14 +164,19 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         };
     }
 
-    private static bool HasQuantityAlternative(IOperation operation, ITypeSymbol quantityType, WellKnownSymbols symbols)
+    private static bool HasQuantityAlternative(IOperation operation, in QuantitySource source, WellKnownSymbols symbols)
     {
         if (operation is not IInvocationOperation invocation)
         {
             return true;
         }
 
-        foreach (var candidate in EnumerateCandidateTypes(quantityType))
+        if (RequiresBaseUnitForAlternative(invocation.TargetMethod.Name) && !source.IsBaseValue)
+        {
+            return false;
+        }
+
+        foreach (var candidate in EnumerateCandidateTypes(source.Type))
         {
             if (HasDirectQuantityMemberAlternative(candidate, invocation, symbols))
             {
@@ -180,6 +185,11 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         }
 
         return false;
+    }
+
+    private static bool RequiresBaseUnitForAlternative(string methodName)
+    {
+        return methodName is "Floor" or "Ceiling" or "Round";
     }
 
     private static bool HasDirectQuantityMemberAlternative(
@@ -396,6 +406,13 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 yield return nested;
             }
         }
+    }
+
+    private readonly struct QuantitySource(ITypeSymbol type, bool isBaseValue)
+    {
+        public ITypeSymbol Type { get; } = type;
+
+        public bool IsBaseValue { get; } = isBaseValue;
     }
 
     private sealed class WellKnownSymbols(
