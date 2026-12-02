@@ -112,6 +112,11 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, bool flag) { var raw = length.Metre; double other = 0; (flag ? ref raw : ref other) = 5; return raw + 1; }")]
     [Arguments("double M(Length length) => (length.Metre, 1.0) is (var raw, _) ? raw + 1 : 0;")]
     [Arguments("double M(Length length) => (length.Metre, 1.0) switch { (var raw, _) => raw + 1 };")]
+    [Arguments("int M(Length length) { var s = Math.Sign(length.Metre); return s + 1; }")]
+    [Arguments("int M(Length length) { var s = double.Sign(length.Metre); return s + 1; }")]
+    [Arguments("double M(Length length) { double raw = 0; return Touch(raw = length.Metre) + raw; static double Touch(double _) => 0; }")]
+    [Arguments("double M(Length length) { var raw = length.Metre; Inspect(ref raw); return raw + 1; static void Inspect(ref double value) { } }")]
+    [Arguments("double M(Length? length) { double? mm = length?.Millimetre; return mm is { } raw ? raw + 1 : 0; }")]
     public async Task Should_report_warning_when_quantity_scalar_is_calculated(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -172,6 +177,8 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) { double total = 0; total = total + length.Metre; return Math.Sqrt(total); }")]
     [Arguments("double M(Length length) { var mm = Math.Round(length.Millimetre, 2); return mm + 1; }")]
     [Arguments("double M(Length length) { var mm = Math.Floor(length.Millimetre); return mm + 1; }")]
+    [Arguments("double M(Area area, Length length) => Math.Sqrt(area.SquareMetre) + length.Metre;")]
+    [Arguments("double M(PlaneAngle angle, Length length) => Math.Abs(length.Metre) + Math.Sin(angle.Radian);")]
     public async Task Should_propagate_taint_through_arithmetic_assignment(string member)
     {
         var source = "using System; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -224,6 +231,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length) => length.Metre + 1;", "length.Metre + 1")]
     [Arguments("double M(Length length) { var raw = length.Metre; return raw + 1; }", "raw + 1")]
     [Arguments("double M(Length? length) { double? mm = length?.Millimetre; return mm.Value + 1; }", "mm.Value + 1")]
+    [Arguments("int M(Length length) => Math.Sign(length.Metre) * 2;", "Math.Sign(length.Metre)")]
     public async Task Should_report_diagnostic_on_calculation_span(string member, string expectedSpanText)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -330,6 +338,7 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     [Arguments("double M(Length length, bool flag) { double raw = 5; if (flag) { Func<double> f = () => raw + 1; return f(); } else { raw = length.Metre; return raw; } }")]
     [Arguments("double M(Length length) { double raw = 0; try { raw = length.Metre; raw = 5; } finally { } return raw + 1; }")]
     [Arguments("double M(Length length) => (length.Metre, 2.0) is (_, var other) ? other + 1 : 0;")]
+    [Arguments("double M(Length length) { var raw = length.Metre; return Touch(raw = 5) + raw; static double Touch(double _) => 0; }")]
     public async Task Should_ignore_non_quantity_calculation_or_boundary_output(string member)
     {
         var source = "using System; using System.Numerics; using TedToolkit.Quantities; class Sample { " + member + " }";
@@ -343,6 +352,32 @@ internal sealed class QuantityScalarCalculationAnalyzerTests
     public async Task Should_ignore_unrelated_type_with_same_property_name()
     {
         const string source = "using System; class Length { public double Metre => 1; } class Sample { double M(Length length) => Math.Abs(length.Metre); }";
+
+        var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
+
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task Should_ignore_indexer_on_quantity_type()
+    {
+        const string source = """
+            using System;
+            using TedToolkit.Quantities;
+
+            readonly struct IndexedLength : IQuantityValue<double>
+            {
+                public double Value => 1;
+                public double this[int index] => index;
+                public string ToString(string? format, IFormatProvider? formatProvider) => string.Empty;
+                public int CompareTo(object? obj) => 0;
+            }
+
+            class Sample
+            {
+                double M(IndexedLength length) => length[0] + 1;
+            }
+            """;
 
         var diagnostics = await AnalyzeAsync(source).ConfigureAwait(false);
 

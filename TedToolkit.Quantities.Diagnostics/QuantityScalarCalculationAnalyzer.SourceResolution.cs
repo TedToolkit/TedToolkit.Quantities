@@ -84,6 +84,11 @@ public sealed partial class QuantityScalarCalculationAnalyzer
 
         if (TryGetCalculationName(operation, symbols, out _))
         {
+            if (!PreservesQuantityDimension(operation))
+            {
+                return null;
+            }
+
             var innerSource = FindCalculationOperandSource(operation, state, symbols, cancellationToken);
             if (innerSource is null)
             {
@@ -95,9 +100,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
                 return innerSource;
             }
 
-            return PreservesQuantityDimension(operation)
-                ? new QuantitySource(innerSource.Value.Type, isBaseValue: false)
-                : null;
+            return new QuantitySource(innerSource.Value.Type, isBaseValue: false);
         }
 
         return operation switch
@@ -354,7 +357,7 @@ public sealed partial class QuantityScalarCalculationAnalyzer
         ITypeSymbol? propertyType,
         WellKnownSymbols symbols)
     {
-        if (!IsNumeric(propertyType, symbols) || property.Name == "Sign")
+        if (!IsNumeric(propertyType, symbols) || property.IsIndexer || property.Name == "Sign")
         {
             return null;
         }

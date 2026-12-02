@@ -95,13 +95,6 @@ public sealed partial class QuantityScalarCalculationAnalyzer
             : type;
     }
 
-    private static bool IsTransparentValueNode(IOperation operation, WellKnownSymbols symbols)
-    {
-        return operation is IParenthesizedOperation
-            or IArgumentOperation
-            || (operation is IConversionOperation conversion && IsNumeric(conversion.Type, symbols));
-    }
-
     private static bool TryGetCalculationName(IOperation operation, WellKnownSymbols symbols, out string? name)
     {
         if (operation is IInvocationOperation invocation)
