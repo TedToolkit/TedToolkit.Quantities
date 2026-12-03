@@ -47,6 +47,11 @@ Console.WriteLine(right.ToString(AngleUnit.Radian, "F4"));  // "1.5708 rad"
 
 ## Installation
 
+For precompiled `double` quantities with a shared type identity across projects, see
+[`TedToolkit.Quantities.SI.Double`](TedToolkit.Quantities.SI.Double), including the
+[formula coverage](TedToolkit.Quantities.SI.Double/README.md#formula-coverage) and
+[formula references](TedToolkit.Quantities.SI.Double/README.md#formula-references).
+
 ```
 dotnet add package TedToolkit.Quantities
 ```
@@ -58,7 +63,8 @@ dotnet add package TedToolkit.Quantities
 | Project | Description |
 |---|---|
 | [`TedToolkit.Quantities`](TedToolkit.Quantities) | Public library and NuGet package |
-| [`TedToolkit.Quantities.Analyzer`](TedToolkit.Quantities.Analyzer) | Roslyn incremental source generator (bundled in the NuGet package) |
+| [`TedToolkit.Quantities.Analyzer`](TedToolkit.Quantities.Analyzer) | Roslyn incremental source generator (bundled in `TedToolkit.Quantities`) |
+| [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics) | Lightweight Roslyn diagnostic analyzer NuGet package (referenced by `TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double`) |
 | [`TedToolkit.Quantities.Data`](TedToolkit.Quantities.Data) | Data models for quantities, units, dimensions, and conversions |
 | [`TedToolkit.Quantities.Generator`](TedToolkit.Quantities.Generator) | Console tool that extracts QUDT ontology data into JSON for the analyzer |
 | [`TedToolkit.Quantities.Tests`](TedToolkit.Quantities.Tests) | Unit tests |
@@ -68,9 +74,26 @@ dotnet add package TedToolkit.Quantities
 
 Unit data is sourced from the QUDT ontology and available for: **SI**, **CGS** (including EMU, ESU, Gauss variants), **Imperial**, **US Customary**, **ISQ**, and **Planck**.
 
+## Diagnostics
+
+`TedToolkit.Quantities` and `TedToolkit.Quantities.SI.Double` depend on the standalone lightweight Roslyn diagnostic analyzer package [`TedToolkit.Quantities.Diagnostics`](TedToolkit.Quantities.Diagnostics).
+
+| Rule ID | Default Severity | Description |
+|---|---|---|
+| `TTQ0001` | Warning | Reports raw arithmetic (`+`, `-`, `*`, `/`, `%`, compound assignment, unary `+`/`-`, `++`/`--`) or `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` when the quantity type provides a direct alternative (such as `Abs`, `Min`, `Max`, `Clamp`, `Floor`, `Ceiling`, `Round`, or `Sign`). |
+| `TTQ0002` | Info | Reports `System.Math` / `System.MathF` / numeric static math calls performed on raw numeric values extracted from an `IQuantity` when the quantity type has no direct alternative (such as `Math.Sqrt`, `Math.Sin`, or `Math.Round(length.Millimetre, 2)`). |
+
+To enforce `TTQ0001` as a build error in your repository, configure it in `.editorconfig`:
+
+```ini
+[*.cs]
+dotnet_diagnostic.TTQ0001.severity = error
+```
+
 ## Building
 
 ```bash
+dotnet run --project TedToolkit.Quantities.Generator -c Release
 dotnet build
 dotnet test
 ```

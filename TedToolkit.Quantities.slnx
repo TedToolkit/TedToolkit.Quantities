@@ -7,6 +7,11 @@
   </Folder>
   <Project Path="TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj" />
   <Project Path="TedToolkit.Quantities.Data/TedToolkit.Quantities.Data.csproj" />
+  <Project Path="TedToolkit.Quantities.Diagnostics/TedToolkit.Quantities.Diagnostics.csproj" />
+  <Project Path="TedToolkit.Quantities.Diagnostics.Tests/TedToolkit.Quantities.Diagnostics.Tests.csproj" />
+  <Project Path="TedToolkit.Quantities.SI.Double/TedToolkit.Quantities.SI.Double.csproj">
+    <BuildDependency Project="TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj" />
+  </Project>
   <Project Path="TedToolkit.Quantities.Generator/TedToolkit.Quantities.Generator.csproj" />
   <Project Path="TedToolkit.Quantities.Tests/TedToolkit.Quantities.Tests.csproj">
     <BuildDependency Project="TedToolkit.Quantities.Analyzer/TedToolkit.Quantities.Analyzer.csproj" />
