@@ -31,4 +31,4 @@ At intentional dimensional boundaries, suppress `TTQ0001` locally with `#pragma 
 
 ## License
 
-LGPL-3.0 — see [COPYING](https://github.com/TedToolkit/TedToolkit.Quantities/blob/development/COPYING) and [COPYING.LESSER](https://github.com/TedToolkit/TedToolkit.Quantities/blob/development/COPYING.LESSER).
+MIT.

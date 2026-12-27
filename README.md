@@ -1,7 +1,7 @@
 # TedToolkit.Quantities
 
 [![NuGet](https://img.shields.io/nuget/v/TedToolkit.Quantities)](https://www.nuget.org/packages/TedToolkit.Quantities)
-[![License: LGPL-3.0](https://img.shields.io/badge/License-LGPL--3.0-blue.svg)](COPYING.LESSER)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A type-safe, source-generated quantities and units library for .NET, backed by the [QUDT](https://qudt.org/) ontology.
 
@@ -100,4 +100,4 @@ dotnet test
 
 ## License
 
-LGPL-3.0 — see [COPYING](COPYING) and [COPYING.LESSER](COPYING.LESSER).
+MIT.
