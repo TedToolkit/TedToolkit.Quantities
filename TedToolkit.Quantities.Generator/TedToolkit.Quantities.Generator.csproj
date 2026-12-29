@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <Import Project="CodeAnalysis.props" Sdk="TedToolkit.Build.Sdk"/>
 
   <PropertyGroup>
@@ -10,7 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="AngleSharp" PrivateAssets="all"/>
-    <PackageReference Include="dotNetRdf"/>
+    <PackageReference Include="dotNetRdf.Core"/>
     <PackageReference Include="TedToolkit.FileSystem"/>
     <PackageReference Include="TedToolkit.RoslynHelper"/>
     <ProjectReference Include="..\TedToolkit.Quantities.Data\TedToolkit.Quantities.Data.csproj"/>

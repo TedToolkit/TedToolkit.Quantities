@@ -4,6 +4,7 @@
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;net7.0</TargetFrameworks>
     <Description>Precompiled double-precision quantities for the QUDT SI quantity system.</Description>
+    <PackageTags>quantities;units;si;qudt;double;physics;tedtoolkit</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
