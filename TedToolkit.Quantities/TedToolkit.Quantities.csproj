@@ -8,8 +8,9 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Title>Quantities</Title>
-    <Description>Struct Quantities Conversions</Description>
+    <Title>TedToolkit.Quantities</Title>
+    <Description>Type-safe, source-generated physical quantities and unit conversions for .NET backed by the QUDT ontology.</Description>
+    <PackageTags>quantities;units;qudt;si;physics;source-generator;struct</PackageTags>
     <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
 
