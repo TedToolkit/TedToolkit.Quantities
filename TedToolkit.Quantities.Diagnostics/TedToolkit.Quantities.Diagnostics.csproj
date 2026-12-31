@@ -8,8 +8,8 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <NoWarn>$(NoWarn);NU5128</NoWarn>
-    <Title>Quantities Diagnostics</Title>
-    <Description>Lightweight Roslyn diagnostic analyzer for TedToolkit.Quantities (TTQ0001, TTQ0002).</Description>
+    <Title>TedToolkit.Quantities.Diagnostics</Title>
+    <Description>Lightweight Roslyn diagnostic analyzer for TedToolkit.Quantities that flags raw scalar math bypassing dimensional safety (TTQ0001, TTQ0002).</Description>
     <PackageTags>analyzers;roslyn;quantities;diagnostics</PackageTags>
   </PropertyGroup>
 
